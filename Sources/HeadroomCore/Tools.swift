@@ -40,7 +40,11 @@ public struct DockerTool: Sendable {
         struct Image: Decodable { var Repository: String; var Tag: String; var ID: String; var Size: String; var UniqueSize: String?; var Containers: String?; var CreatedAt: String? }
         struct Volume: Decodable { var Name: String; var Size: String; var Links: String? }
         struct Cache: Decodable { var Size: String; var InUse: String?; var Shared: String? }
-        struct Container: Decodable { var Names: String; var Image: String; var Mounts: String? }
+        struct Container: Decodable {
+            var Names: String; var Image: String; var Mounts: String?; var State: String?
+            var isStopped: Bool { State.map { ["exited", "created", "dead"].contains($0) } ?? false }
+            var description: String { (isStopped ? "the stopped container " : "container ") + Names }
+        }
         var Images: [Image]?
         var Volumes: [Volume]?
         var BuildCache: [Cache]?
@@ -72,8 +76,9 @@ public struct DockerTool: Sendable {
             guard references.allSatisfy(Self.isSafe) else { continue }
             let digests = tool.run(["image", "inspect", "--format", "{{len .RepoDigests}}", "--", id], timeout: 15)
             let canDownload = digests?.status == 0 && (Int(digests!.output.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0) > 0
-            let users = (usage.Containers ?? []).filter { c in names.contains(c.Image) || names.contains(c.Image + ":latest") || id.contains(c.Image) }.map(\.Names)
-            let inUse = users.first.map { "container \($0)" } ?? ((Int(first.Containers ?? "") ?? 0) > 0 ? "a container" : nil)
+            let users = (usage.Containers ?? []).filter { c in names.contains(c.Image) || names.contains(c.Image + ":latest") || id.contains(c.Image) }
+            // A running container matters more than a stopped one.
+            let inUse = (users.first { !$0.isStopped } ?? users.first)?.description ?? ((Int(first.Containers ?? "") ?? 0) > 0 ? "a container" : nil)
             listing.items.append(CleanItem(
                 id: "docker-image:" + id, category: .docker, name: names.first ?? "Untagged image \(id.replacingOccurrences(of: "sha256:", with: "").prefix(12))",
                 path: nil, what: names.count > 1 ? "A Docker image with \(names.count) names: \(names.joined(separator: ", "))." : "A Docker image.",
@@ -82,7 +87,8 @@ public struct DockerTool: Sendable {
                 consequenceDetail: canDownload ? "Docker downloads it again when you next need it, if it's still published."
                     : "It was built on this Mac, so you'd need its Dockerfile to make it again.",
                 onDisk: Self.bytes(first.Size), frees: Self.bytes(first.UniqueSize ?? first.Size),
-                removal: .tool(.dockerImage(references: references)), inUseBy: inUse))
+                removal: .tool(.dockerImage(references: references)), inUseBy: inUse,
+                note: !users.isEmpty && users.allSatisfy(\.isStopped) ? "Docker keeps an image for as long as a container was made from it, even a stopped one. If you don't need the container, remove it in Docker, then scan again." : nil))
         }
         for volume in usage.Volumes ?? [] where Self.isSafe(volume.Name) {
             let linked = (Int(volume.Links ?? "") ?? 0) > 0
@@ -93,9 +99,10 @@ public struct DockerTool: Sendable {
                 what: "Storage that containers write to. It can hold a real database.", owner: docker,
                 lastUsed: LastUsed(nil, .notRecorded), consequence: .gone,
                 consequenceDetail: "Everything stored in the volume is lost, including any database.", onDisk: size, frees: size,
-                removal: .tool(.dockerVolume(volume.Name)), inUseBy: user.map { "container \($0.Names)" } ?? (linked ? "a container" : nil)))
+                removal: .tool(.dockerVolume(volume.Name)), inUseBy: user?.description ?? (linked ? "a container" : nil)))
         }
-        let cache = (usage.BuildCache ?? []).filter { $0.InUse != "true" }.reduce(Int64(0)) { $0 + Self.bytes($1.Size) }
+        // Steps shared with an image stay until the image goes, so they don't count.
+        let cache = (usage.BuildCache ?? []).filter { $0.InUse != "true" && $0.Shared != "true" }.reduce(Int64(0)) { $0 + Self.bytes($1.Size) }
         if cache > 0 {
             listing.items.append(CleanItem(
                 id: "docker-build-cache", category: .docker, name: "Build cache", path: nil,
@@ -206,6 +213,11 @@ struct ToolRunner: Sendable {
         guard let (tool, arguments) = command(for: action) else { return "The tool that manages it isn't available." }
         let name = (tool.path as NSString).lastPathComponent
         guard tool.isTrusted else { return "The \(name) command isn't signed by its maker, so it wasn't run." }
+        if case .simulatorDevice(let udid) = action {
+            // simctl would shut down and delete a simulator that was started after the scan.
+            guard let device = simulators?.list().items.first(where: { $0.id == "simulator:" + udid }) else { return "It's no longer there." }
+            if device.inUseBy != nil { return "The simulator is running now." }
+        }
         guard let result = tool.run(arguments, timeout: 300) else { return "\(name) didn't respond." }
         guard result.status == 0 else {
             let message = result.error.trimmingCharacters(in: .whitespacesAndNewlines)

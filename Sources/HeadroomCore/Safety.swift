@@ -127,29 +127,33 @@ public struct SafetyPolicy: Sendable {
         guard now.identity == identity else {
             return .refused("It was replaced by something else after the scan.")
         }
-        if now.mode & S_IFMT == S_IFDIR, let found = protectedContent(in: path) {
-            return .refused("It contains a photo, music, video or password library: \(Format.path(found)).")
-        }
-        return .allowed
+        return now.mode & S_IFMT == S_IFDIR ? checkContents(of: path) : .allowed
     }
 
-    /// Looks through a folder for libraries that must never go with it. Doesn't follow links.
-    func protectedContent(in folder: String) -> String? {
+    /// Looks through a folder for things that must never go with it. Doesn't follow links, and refuses the
+    /// folder if any part of it can't be looked at.
+    func checkContents(of folder: String) -> Verdict {
         var pending = [folder]
         let buffer = UnsafeMutableRawPointer.allocate(byteCount: 1 << 17, alignment: 16)
         defer { buffer.deallocate() }
         while let next = pending.popLast() {
             let listing = DirectoryListing()
-            _ = listing.read(next, buffer: buffer, size: 1 << 17)
+            let error = listing.read(next, buffer: buffer, size: 1 << 17)
+            // A folder that has just gone has nothing left in it to protect.
+            guard error == 0 || error == ENOENT else { return .refused("Part of it couldn't be checked: \(Format.path(next)).") }
             for entry in listing.entries {
+                if entry.failed { return .refused("Part of it couldn't be checked: \(Format.path(next)).") }
+                if entry.isMountPoint { return .refused("Another disk is connected inside it: \(Format.path(next + "/" + entry.name)).") }
                 if entry.isDirectory || entry.name.hasSuffix("-db") || entry.name.hasSuffix(".keychain") {
                     let ext = (entry.name as NSString).pathExtension.lowercased()
-                    if Self.libraryExtensions.contains(ext) { return next + "/" + entry.name }
+                    if Self.libraryExtensions.contains(ext) {
+                        return .refused("It contains a photo, music, video or password library: \(Format.path(next + "/" + entry.name)).")
+                    }
                 }
-                if entry.isDirectory, !entry.isMountPoint, !entry.isPlaceholder { pending.append(next + "/" + entry.name) }
+                if entry.isDirectory, !entry.isPlaceholder { pending.append(next + "/" + entry.name) }
             }
         }
-        return nil
+        return .allowed
     }
 
     // Mac file systems normally ignore case, so protection has to as well.

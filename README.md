@@ -25,7 +25,7 @@ The app is signed for this Mac only, without a developer certificate, so macOS t
 - Scanning only reads. Nothing is removed until you confirm it on the review screen.
 - Files go to the Trash. The space isn't freed until the Trash is emptied, which you can do for just that clean's items, or put them all back.
 - Docker items and simulators can't go to the Trash. Their own tools delete them permanently, they're never preselected, and you have to tick a box that says so.
-- Only things that can be rebuilt or downloaded again are preselected, and project files only once the project has been untouched for two months (you can change that in Settings).
+- Only things that can be rebuilt or downloaded again are preselected, and project files only once the project hasn't been edited, built or committed to for two months (you can change that in Settings). A project stays unselected if a scheduled job, your terminal's settings or a command on your path refers to it.
 - Anything a running app is using can't be selected.
 - Keychains, Mail, Messages, Photos, SSH and cloud keys, iCloud Drive and macOS itself are never offered, and are refused again at the last step even if something selected them.
 - Each item is checked again right before it's moved. If it has been replaced, or is reached through a link, it's left alone.

@@ -177,11 +177,12 @@ import SwiftUI
     private var explanation: String {
         if waiting > 0 {
             let deleted = report.deleted.isEmpty ? "" : " \(Format.count(report.deleted.count, "item")) \(report.deleted.count == 1 ? "was" : "were") deleted permanently."
-            return "They still take up space until the Trash is emptied.\(deleted)"
+            return "\(waiting == 1 ? "It still takes" : "They still take") up space until the Trash is emptied.\(deleted)"
         }
         if restored > 0 {
-            if report.deleted.isEmpty { return "They're back where they were." }
-            return "They're back where they were. \(Format.count(report.deleted.count, "item")) had already been deleted permanently."
+            let back = restored == 1 ? "It's back where it was." : "They're back where they were."
+            if report.deleted.isEmpty { return back }
+            return "\(back) \(Format.count(report.deleted.count, "item")) had already been deleted permanently."
         }
         if report.deleted.isEmpty { return "The items below weren't safe to remove." }
         var text = "Measured from the free space on your disk before and after. The scan expected \(about(report.expected))."

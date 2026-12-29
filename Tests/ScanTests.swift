@@ -87,7 +87,8 @@ func scanTests() {
         let home = newSample(), film = home.path + "/Movies/holiday.mov"
         t.equal(find(home.scan(), "holiday.mov")?.lastUsed.basis, .notRecorded)
         t.expect(find(home.scan { $0.lastOpened = { $0 == film ? Date() : nil } }, "holiday.mov") == nil, "listed although opened today")
-        t.equal(find(home.scan { $0.lastOpened = { _ in Date(timeIntervalSinceNow: -300 * 86_400) } }, "holiday.mov")?.lastUsed.basis, .opened)
+        t.equal(find(home.scan { $0.lastOpened = { _ in Date(timeIntervalSinceNow: -190 * 86_400) } }, "holiday.mov")?.lastUsed.basis, .opened)
+        t.equal(find(home.scan { $0.lastOpened = { _ in Date(timeIntervalSinceNow: -300 * 86_400) } }, "holiday.mov")?.lastUsed.basis, .written, "written to since it was opened")
     }
 
     t.test("a folder it isn't allowed to read is reported, not skipped silently") {

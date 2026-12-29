@@ -23,4 +23,6 @@ fi
 codesign --force --sign - --options runtime "$app"
 
 echo "Built $PWD/$app"
-if [[ "${1:-}" == "--open" ]]; then open "$app"; fi
+if pgrep -qf "$PWD/$app/Contents/MacOS/"; then
+  echo "The old version is still open. Quit it, then open the app again to use the new one."
+elif [[ "${1:-}" == "--open" ]]; then open "$app"; fi

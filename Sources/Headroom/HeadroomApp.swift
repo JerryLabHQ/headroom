@@ -18,12 +18,12 @@ struct HeadroomApp: App {
         .defaultSize(width: 1300, height: 800)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Scan This Mac") { model.startScan() }.keyboardShortcut("r")
-                Button("Scan a Folder…") { model.chooseFolder() }.keyboardShortcut("o", modifiers: [.command, .shift])
+                Button("Scan This Mac") { model.startScan() }.keyboardShortcut("r").disabled(model.isReviewing)
+                Button("Scan a Folder…") { model.chooseFolder() }.keyboardShortcut("o", modifiers: [.command, .shift]).disabled(model.isReviewing)
                 Button("Stop Scanning") { model.stopScan() }.keyboardShortcut(".").disabled(model.phase != .scanning)
                 Divider()
                 Button("Review Selected Items…") { model.startReview() }
-                    .keyboardShortcut(.return).disabled(model.phase != .ready || model.selection.isEmpty)
+                    .keyboardShortcut(.return).disabled(model.phase != .ready || model.selection.isEmpty || model.isReviewing)
             }
             CommandGroup(after: .sidebar) {
                 Button("Overview") { model.page = .overview }.keyboardShortcut("1")

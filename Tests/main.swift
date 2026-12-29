@@ -11,7 +11,14 @@ if arguments.first == "--make-sample", arguments.count >= 2 {
     exit(0)
 }
 
-let t = Harness(filter: arguments.first)
+// Each group has its own folder, so test.sh runs them side by side.
+let groups: [(name: String, run: () -> Void)] = [
+    ("deletion", deletionTests), ("protection", protectionTests), ("scan", scanTests), ("tools", toolTests), ("volume", volumeTests), ("review", reviewTests),
+]
+if arguments.first == "--groups" { print(groups.map(\.name).joined(separator: "\n")); exit(0) }
+let group = arguments.first == "--group" && arguments.count > 1 ? arguments[1] : nil
+
+let t = Harness(filter: group == nil ? arguments.first : nil)
 let workspace = NSTemporaryDirectory() + "headroom-tests-\(getpid())"
 guard FreeSpace.now(NSTemporaryDirectory()) > 1_000_000_000 else {
     print("Not running: the tests need about 200 MB for sample files, and this disk has less than 1 GB free.")
@@ -43,11 +50,7 @@ func forced(_ path: String, identity: FileIdentity? = nil) -> CleanItem {
               removal: .trash(identity ?? FileIdentity.current(path)?.identity ?? FileIdentity(device: 0, inode: 0), isDirectory: true), suggested: true)
 }
 
-deletionTests()
-protectionTests()
-scanTests()
-toolTests()
-volumeTests()
+for each in groups where group == nil || each.name == group { each.run() }
 
 try? FileManager.default.removeItem(atPath: workspace)
 exit(t.summary())

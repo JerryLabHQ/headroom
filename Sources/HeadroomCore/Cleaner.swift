@@ -100,7 +100,9 @@ public struct Cleaner: Sendable {
             if case .refused(let reason) = policy.check(path, expecting: identity) { return result(.skipped(reason)) }
             // An app may have been opened since the scan.
             if let id = item.owner.bundleID?.lowercased(), running.contains(id) { return result(.skipped("\(item.owner.name) is open.")) }
-            if let user = open.user(of: path) { return result(.skipped("In use by \(user).")) }
+            if let apps = item.usedByApps, running.contains(where: { $0.hasPrefix(apps) }) { return result(.skipped("An app that uses it is open.")) }
+            if let user = open.user(of: path) ?? item.project.flatMap(open.user(of:)) { return result(.skipped("In use by \(user).")) }
+            if let modified = item.modified, modified != FileIdentity.modified(path) { return result(.skipped("It has changed since the scan.")) }
             do {
                 let moved = try trash.accept(path)
                 return CleanOutcome(item: item, status: .trashed(at: moved), identity: identity)
@@ -117,8 +119,7 @@ public struct Cleaner: Sendable {
         var report = report
         for i in report.outcomes.indices {
             guard case .trashed(let path) = report.outcomes[i].status else { continue }
-            // The person may have emptied the Trash already.
-            if FileIdentity.isGone(path) { report.outcomes[i].status = .deleted; continue }
+            if FileIdentity.isGone(path) { report.outcomes[i].status = Self.afterLeavingTrash(report.outcomes[i]); continue }
             guard FileIdentity.current(path)?.identity == report.outcomes[i].identity else {
                 report.outcomes[i].status = .failed("Something else is in its place in the Trash.")
                 continue
@@ -136,11 +137,19 @@ public struct Cleaner: Sendable {
         return report
     }
 
-    /// Looks again at a finished clean, in case the Trash was emptied from Finder since.
+    /// What became of something that isn't in the Trash any more: put back from Finder, or deleted.
+    private static func afterLeavingTrash(_ outcome: CleanOutcome) -> CleanOutcome.Status {
+        guard let original = outcome.item.path, let identity = outcome.identity else { return .deleted }
+        return FileIdentity.current(original)?.identity == identity ? .putBack : .deleted
+    }
+
+    /// Looks again at a finished clean, in case things were put back or the Trash was emptied from Finder since.
     public func refresh(_ report: CleanReport) -> CleanReport {
         var report = report
         for i in report.outcomes.indices {
-            if case .trashed(let path) = report.outcomes[i].status, FileIdentity.isGone(path) { report.outcomes[i].status = .deleted }
+            if case .trashed(let path) = report.outcomes[i].status, FileIdentity.isGone(path) {
+                report.outcomes[i].status = Self.afterLeavingTrash(report.outcomes[i])
+            }
         }
         report.freeAfter = FreeSpace.now(report.volumePath)
         return report

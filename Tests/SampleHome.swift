@@ -52,6 +52,7 @@ struct SampleHome {
         let full = path + "/" + relative
         try! FileManager.default.createDirectory(atPath: (full as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
         try! FileManager.default.createSymbolicLink(atPath: full, withDestinationPath: target)
+        touch(relative, old)
     }
 
     /// Creates the whole layout.

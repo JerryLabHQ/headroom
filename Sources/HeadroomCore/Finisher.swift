@@ -16,7 +16,9 @@ final class Finisher {
     private var openFiles = OpenFiles.none
     private var projects: [ObjectIdentifier: Project] = [:]
 
-    private struct Project { var name: String; var path: String; var changed: Date?; var gitIndex: Data?; var inUseBy: String? }
+    private struct Project { var name: String; var path: String; var changed: Date?; var gitIndex: GitIndex; var inUseBy: String? }
+    private enum GitIndex { case none, unreadable, data(Data) }
+    private lazy var references = findReferences()
 
     init(scan: Scan, roots: [Node], docker: ToolListing, simulators: ToolListing) {
         self.scan = scan; env = scan.env; options = scan.options; home = scan.home
@@ -34,6 +36,12 @@ final class Finisher {
         items += docker.items + simulatorItems()
 
         for i in items.indices { judge(&items[i]) }
+        if result.wasStopped {
+            // With folders left unread, there's no telling whether a project is really idle.
+            for i in items.indices where items[i].suggested {
+                items[i].suggested = false; items[i].note = "The scan was stopped before it finished, so nothing is selected for you."
+            }
+        }
         items = items.filter { $0.onDisk >= options.smallestItem || $0.category == .leftovers || $0.category == .docker }
         items.sort { ($0.frees, $0.onDisk, $1.id) > ($1.frees, $1.onDisk, $0.id) }
 
@@ -188,6 +196,7 @@ final class Finisher {
                              removal: .trash(identity, isDirectory: claim.node != nil))
         item.exclusive = exclusive
         item.shares = shares
+        item.modified = claim.file?.modified
 
         switch claim.kind {
         case .location(let rule): describe(&item, rule, claim)
@@ -230,8 +239,9 @@ final class Finisher {
             item.note = "The app can't tell whether it's still available to download."
             cloudWarning(&item)
         case .oldDownload:
-            _ = idle(&item, claim, days: options.downloadIdleDays)
+            guard idle(&item, claim, days: options.downloadIdleDays) else { return nil }
             item.what = claim.node == nil ? "A file in your Downloads folder." : "A folder in your Downloads folder."
+            if let node = claim.node, let warning = repositoryWarning(node) { item.what += warning }
             item.owner = Owner("You", .project)
             item.consequence = .unknown
             item.consequenceDetail = "You may be able to download it again from wherever you got it."
@@ -241,16 +251,17 @@ final class Finisher {
         return item
     }
 
-    /// Fills in when a file was last opened. Returns whether that's long enough ago to list it.
+    /// Fills in when something was last opened or changed. Returns whether that's long enough ago to list it.
     private func idle(_ item: inout CleanItem, _ claim: Scan.Claim, days: Int) -> Bool {
         let cutoff = env.now.addingTimeInterval(-Double(days) * 86_400)
+        let changed = claim.file.map { Self.date($0.modified) } ?? claim.node.map { Self.date($0.newestAnything) } ?? .distantPast
         if let opened = env.lastOpened(claim.path) {
-            item.lastUsed = LastUsed(opened, .opened)
-            return opened < cutoff
+            // Programs can write to a file without macOS counting it as opened.
+            item.lastUsed = opened >= changed ? LastUsed(opened, .opened) : LastUsed(changed, .written)
+            return max(opened, changed) < cutoff
         }
         // Without a record of use, be cautious and go by whichever is newer: arrival or last change.
         let created = claim.file.map { Self.date($0.created) } ?? .distantPast
-        let changed = claim.file.map { Self.date($0.modified) } ?? claim.node.map { Self.date($0.newestAnything) } ?? .distantPast
         item.lastUsed = LastUsed(max(created, changed), .notRecorded)
         return max(created, changed) < cutoff
     }
@@ -286,6 +297,7 @@ final class Finisher {
         case "Library/Caches/JetBrains":
             item.owner = Owner(Self.spaced(name), .app)
             item.name = "\(Self.spaced(name)) indexes and Local History"
+            item.usedByApps = "com.jetbrains."
             if env.runningApps.contains(where: { $0.hasPrefix("com.jetbrains.") }) { item.inUseBy = "A JetBrains app" }
         case "Library/Developer/Xcode/DerivedData":
             item.owner = Owner("Xcode", .app, bundleID: "com.apple.dt.xcode")
@@ -317,6 +329,14 @@ final class Finisher {
             item.note = "Check inside first."
             return
         }
+        if parent == "Google", name.hasPrefix("AndroidStudio"), let rule = Rules.locations.first(where: { $0.path == "Library/Caches/JetBrains" }) {
+            // Android Studio is built on a JetBrains editor and keeps the same Local History.
+            item.owner = Owner(Self.spaced(name).replacingOccurrences(of: "AndroidStudio", with: "Android Studio"), .app, bundleID: "com.google.android.studio")
+            item.name = "\(item.owner.name) indexes and Local History"
+            item.what = "Indexes for Android Studio, plus its Local History of your edits."
+            item.consequence = rule.consequence; item.consequenceDetail = rule.detail; item.suggested = false; item.note = rule.note
+            return
+        }
         if let owner = owner(for: name) ?? parent.flatMap({ self.owner(for: $0 + " " + name) }) {
             item.owner = owner
             item.name = "\(owner.name) cache"
@@ -328,10 +348,6 @@ final class Finisher {
                 item.what = "An update \(owner.name) downloaded and has probably installed."
                 item.consequence = .download
                 item.consequenceDetail = "\(owner.name) downloads its next update as usual."
-            }
-            if owner.kind == .macOS {
-                item.suggested = false
-                item.note = "macOS manages this itself and may put it straight back."
             }
         } else {
             item.what = "A cache folder. The app can't tell which program made it."
@@ -411,13 +427,70 @@ final class Finisher {
             let days = env.now.timeIntervalSince(changed) / 86_400
             if days < Double(options.projectIdleDays) {
                 item.suggested = false
-                item.note = "You changed this project \(Format.age(changed, now: env.now).lowercased())."
+                item.note = "This project was changed or built \(Format.age(changed, now: env.now).lowercased())."
             }
         } else {
             item.suggested = false
             item.note = "The app can't tell when you last worked on this project."
         }
+        if item.suggested, let how = references.first(where: { $0.text.contains(project.path + "/") || $0.text.hasSuffix(project.path) })?.how {
+            item.suggested = false
+            item.note = "\(how) this project, so something may still depend on it."
+        }
+        if item.suggested, [".venv", "node_modules"].contains(rule.folder), let node = claim.node, let warning = repositoryWarning(node) {
+            item.suggested = false
+            item.note = warning.trimmingCharacters(in: .whitespaces)
+        }
+        if rule.folder == ".terraform", let workspace = try? String(contentsOfFile: claim.path + "/environment", encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines), !workspace.isEmpty, workspace != "default" {
+            item.suggested = false
+            item.consequenceDetail += " Terraform would also forget that you're in the \(workspace) workspace and go back to the default one."
+            item.note = "It remembers which workspace you chose."
+        }
+        item.project = project.path
         item.inUseBy = project.inUseBy
+    }
+
+    /// Nil unless there's a Git repository somewhere inside.
+    private func repositoryWarning(_ folder: Node) -> String? {
+        var count = 0
+        func visit(_ node: Node) { if node.isRepository { count += 1 }; node.children.forEach(visit) }
+        visit(folder)
+        return count == 0 ? nil : " It contains \(Format.count(count, "Git repository", "Git repositories")), which may hold work that isn't saved anywhere else."
+    }
+
+    /// Places that say how something gets run. A project can be in daily use without ever being edited.
+    private func findReferences() -> [(how: String, text: String)] {
+        func full(_ text: String) -> String {
+            ["${HOME}/", "$HOME/", "~/"].reduce(text) { $0.replacingOccurrences(of: $1, with: home + "/") }
+        }
+        var found = (Self.jobs(in: [home + "/Library/LaunchAgents"]) + env.scheduled()).map { (how: "A scheduled job refers to", text: full($0)) }
+        for file in [".zshrc", ".zprofile", ".zshenv", ".bash_profile", ".bashrc", ".profile"] {
+            if let text = try? String(contentsOfFile: home + "/" + file, encoding: .utf8) { found.append(("Your terminal's settings refer to", full(text))) }
+        }
+        for folder in [home + "/bin", home + "/.local/bin", "/usr/local/bin", "/opt/homebrew/bin"] {
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? [] {
+                guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: folder + "/" + name) else { continue }
+                found.append(("The \(name) command comes from", target.hasPrefix("/") ? target : (folder + "/" + target as NSString).standardizingPath))
+            }
+        }
+        return found
+    }
+
+    /// Every piece of text in the launchd job files in `folders`.
+    static func jobs(in folders: [String]) -> [String] {
+        func strings(_ value: Any) -> [String] {
+            switch value {
+            case let s as String: [s]
+            case let list as [Any]: list.flatMap(strings)
+            case let table as [String: Any]: table.values.flatMap(strings)
+            default: []
+            }
+        }
+        return folders.flatMap { folder in
+            ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).filter { $0.hasSuffix(".plist") }
+                .flatMap { NSDictionary(contentsOfFile: folder + "/" + $0).map(strings) ?? [] }
+        }
     }
 
     private func repository(above node: Node) -> Node? {
@@ -440,19 +513,26 @@ final class Finisher {
                 name = "\((String(folder[..<range.lowerBound]) as NSString).lastPathComponent): \(name)"
             }
         }
-        // The newest of: any source file, and the last commit or checkout.
+        // The newest of: any source file, anything a build or install wrote, and the last commit or checkout.
         var newest: Int64 = 0
         func visit(_ node: Node) {
             newest = max(newest, node.newestFile)
-            for child in node.children where !child.isClaimed && !child.isRepository && !child.isGitData && child.name != ".git" { visit(child) }
+            for child in node.children where !child.isRepository && !child.isGitData && child.name != ".git" {
+                if child.isClaimed { newest = max(newest, child.newestAnything) } else { visit(child) }
+            }
         }
         visit(root)
         if let gitFolder {
             var s = stat()
             if stat(gitFolder + "/logs/HEAD", &s) == 0 { newest = max(newest, Int64(s.st_mtimespec.tv_sec)) }
         }
+        var gitIndex = GitIndex.none
+        if let index = gitFolder.map({ $0 + "/index" }) {
+            if let data = try? Data(contentsOf: URL(fileURLWithPath: index), options: .mappedIfSafe) { gitIndex = .data(data) }
+            else if FileIdentity.current(index) != nil || errno == EACCES || errno == EPERM { gitIndex = .unreadable }
+        }
         let project = Project(name: name, path: path, changed: newest > 0 ? Self.date(newest) : nil,
-                              gitIndex: gitFolder.flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0 + "/index"), options: .mappedIfSafe) },
+                              gitIndex: gitIndex,
                               inUseBy: openFiles.user(of: path))
         projects[ObjectIdentifier(root)] = project
         return project
@@ -461,7 +541,13 @@ final class Finisher {
     /// Whether Git tracks files in this folder. Reads Git's index directly, because running git inside
     /// someone's project can run code from that project's settings. Nil if the index can't be read.
     private func isTracked(_ path: String, _ project: Project) -> Bool? {
-        guard let index = project.gitIndex, index.count > 12 else { return false }
+        let index: Data
+        switch project.gitIndex {
+        case .none: return false
+        case .unreadable: return nil
+        case .data(let data): index = data
+        }
+        guard index.count > 12 else { return false }
         guard index.prefix(4) == Data("DIRC".utf8) else { return nil }
         let version = index[index.startIndex + 7]
         guard version == 2 || version == 3 else { return nil }  // version 4 shortens its paths
@@ -561,12 +647,8 @@ final class Finisher {
         return folders.compactMap { folder in
             let path = folder.path
             guard !listed.contains(path), !folder.isClaimed, ![".cache", ".local", ".config", ".Trash"].contains(folder.name) else { return nil }
-            var claimed: Int64 = 0, repositories = 0
-            func visit(_ node: Node) {
-                if node.isClaimed { claimed += node.total; return }
-                if node.isRepository { repositories += 1 }
-                node.children.forEach(visit)
-            }
+            var claimed: Int64 = 0
+            func visit(_ node: Node) { if node.isClaimed { claimed += node.total } else { node.children.forEach(visit) } }
             visit(folder)
             guard folder.total - claimed >= options.unidentifiedBytes else { return nil }
 
@@ -599,9 +681,7 @@ final class Finisher {
             } else {
                 item.what = "The app doesn't recognise this folder. Open it in Finder to see what's inside."
             }
-            if repositories > 0 {
-                item.what += " It contains \(Format.count(repositories, "Git repository", "Git repositories")), which may hold work that isn't saved anywhere else."
-            }
+            if let warning = repositoryWarning(folder) { item.what += warning }
             return item
         }
     }
@@ -640,6 +720,8 @@ final class Finisher {
             item.suggested = false; item.note = item.note ?? "It can't be rebuilt or downloaded again."
         } else if item.owner.kind == .unknown {
             item.suggested = false; item.note = item.note ?? "The app can't tell what it belongs to."
+        } else if item.owner.kind == .macOS {
+            item.suggested = false; item.note = "macOS manages this itself and may put it straight back."
         }
     }
 

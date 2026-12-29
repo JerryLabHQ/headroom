@@ -5,6 +5,12 @@ import Foundation
 public enum ScanScope: Sendable, Equatable {
     case wholeMac
     case folder(String)
+
+    /// Choosing the startup disk itself means the whole Mac.
+    public var normalised: ScanScope {
+        if case .folder(let path) = self, ["/", "/System/Volumes/Data"].contains(SafetyPolicy.resolve(path)) { return .wholeMac }
+        return self
+    }
 }
 
 public struct ScanOptions: Sendable, Equatable {
@@ -30,6 +36,8 @@ public struct ScanEnvironment: Sendable {
     public var systemFolders: [String] = []
     public var docker: DockerTool?
     public var simulators: SimulatorTool?
+    /// Commands this Mac runs on a schedule, beyond the ones in the home folder.
+    public var scheduled: @Sendable () -> [String] = { [] }
     public var now = Date()
 
     public init(home: String, apps: AppIndex) { self.home = home; self.apps = apps }
@@ -49,6 +57,10 @@ public struct ScanEnvironment: Sendable {
         e.systemFolders = ["/Applications", "/Library", "/opt", "/usr/local", "/Users/Shared"]
         e.docker = DockerTool.find(home: home)
         e.simulators = SimulatorTool.find()
+        e.scheduled = {
+            Finisher.jobs(in: ["/Library/LaunchAgents", "/Library/LaunchDaemons"])
+                + [Shell.run("/usr/bin/crontab", ["-l"], timeout: 5)?.output ?? ""]
+        }
         return e
     }
 }
@@ -195,6 +207,7 @@ public final class Scan: @unchecked Sendable {
     private var lateAccess: (@Sendable (String) -> Void)?
 
     public init(scope: ScanScope, options: ScanOptions = ScanOptions(), environment: ScanEnvironment) {
+        let scope = scope.normalised
         self.scope = scope
         self.options = options
         env = environment
@@ -432,6 +445,8 @@ public final class Scan: @unchecked Sendable {
     /// Returns a claim if this folder is something to offer; otherwise sets how to treat what's inside.
     private func classify(_ e: DirectoryEntry, path: String, in work: Work, _ siblings: [DirectoryEntry],
                           isConda: Bool, next: inout Work) -> ClaimKind? {
+        // Reached from a folder above it, a home folder still gets its own rules.
+        if path == home { next.zone = .home; return nil }
         if let rule = locations[path] {
             switch rule.shape {
             case .whole: return .location(rule)

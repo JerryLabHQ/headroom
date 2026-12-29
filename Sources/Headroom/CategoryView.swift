@@ -174,7 +174,7 @@ extension CleanItem {
                         Text(item.what).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     if let reason = item.whyNotSelectable {
-                        fact("Can't be selected", reason, symbol: item.inUseBy == nil ? "info.circle" : "lock.fill")
+                        fact("Can't be selected", [reason, item.removal.isPermanent ? item.note : nil].compactMap { $0 }.joined(separator: " "), symbol: item.inUseBy == nil ? "info.circle" : "lock.fill")
                     } else if let note = item.note, !item.suggested {
                         fact("Not selected for you", note, symbol: "hand.raised")
                     }

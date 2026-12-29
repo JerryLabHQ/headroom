@@ -13,7 +13,7 @@ func toolTests() {
         return (path, { ((try? String(contentsOfFile: log, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init) })
     }
     let usage = """
-    {"Images":[{"Repository":"postgres","Tag":"16","ID":"sha256:aaa111","Size":"450MB","UniqueSize":"400MB","SharedSize":"50MB","Containers":"0","CreatedAt":"2025-01-02 10:00:00 +0000 UTC"},{"Repository":"my-app","Tag":"latest","ID":"sha256:bbb222","Size":"1.2GB","UniqueSize":"1.2GB","SharedSize":"0B","Containers":"0"},{"Repository":"my-app","Tag":"v2","ID":"sha256:bbb222","Size":"1.2GB","UniqueSize":"1.2GB","SharedSize":"0B","Containers":"0"},{"Repository":"redis","Tag":"7","ID":"sha256:ccc333","Size":"100MB","UniqueSize":"100MB","SharedSize":"0B","Containers":"1"}],"Volumes":[{"Name":"shop_pgdata","Size":"2GB","Links":"0"},{"Name":"cache_data","Size":"300MB","Links":"1"},{"Name":"--all","Size":"1GB","Links":"0"}],"BuildCache":[{"Size":"500MB","InUse":"false"}],"Containers":[{"Names":"web-cache","Image":"redis:7","Mounts":"cache_data"}]}
+    {"Images":[{"Repository":"postgres","Tag":"16","ID":"sha256:aaa111","Size":"450MB","UniqueSize":"400MB","SharedSize":"50MB","Containers":"0","CreatedAt":"2025-01-02 10:00:00 +0000 UTC"},{"Repository":"my-app","Tag":"latest","ID":"sha256:bbb222","Size":"1.2GB","UniqueSize":"1.2GB","SharedSize":"0B","Containers":"0"},{"Repository":"my-app","Tag":"v2","ID":"sha256:bbb222","Size":"1.2GB","UniqueSize":"1.2GB","SharedSize":"0B","Containers":"0"},{"Repository":"redis","Tag":"7","ID":"sha256:ccc333","Size":"100MB","UniqueSize":"100MB","SharedSize":"0B","Containers":"1"}],"Volumes":[{"Name":"shop_pgdata","Size":"2GB","Links":"0"},{"Name":"cache_data","Size":"300MB","Links":"1"},{"Name":"--all","Size":"1GB","Links":"0"}],"BuildCache":[{"Size":"500MB","InUse":"false","Shared":"false"},{"Size":"200MB","InUse":"false","Shared":"true"}],"Containers":[{"Names":"web-cache","Image":"redis:7","Mounts":"cache_data","State":"exited"}]}
     """
     func docker(_ extra: String = "") -> (path: String, calls: () -> [String]) {
         standIn("docker", """
@@ -37,8 +37,10 @@ func toolTests() {
         t.equal(item("docker-image:sha256:aaa111")?.frees, 400_000_000, "only the part no other image shares")
         t.equal(item("docker-image:sha256:bbb222")?.consequence, .gone, "an image built here")
         t.equal(item("docker-image:sha256:ccc333")?.isSelectable, false, "an image a container uses")
+        t.expect(item("docker-image:sha256:ccc333")?.note?.contains("remove it in Docker") == true, "doesn't say how to free an image only a stopped container uses")
         t.equal(item("docker-volume:shop_pgdata")?.consequence, .gone, "a volume")
-        t.equal(item("docker-volume:cache_data")?.inUseBy, "container web-cache")
+        t.equal(item("docker-volume:cache_data")?.inUseBy, "the stopped container web-cache")
+        t.equal(item("docker-build-cache")?.frees, 500_000_000, "build steps an image still uses don't count")
         t.equal(item("docker-build-cache")?.consequence, .rebuilt)
         t.expect(!items.isEmpty && items.allSatisfy { !$0.suggested && $0.removal.isPermanent }, "Docker items must be permanent and never selected by default")
     }
@@ -65,7 +67,7 @@ func toolTests() {
         t.equal(Set(fake.calls().dropFirst(before)), ["image rm -- my-app:latest my-app:v2", "volume rm -- shop_pgdata", "builder prune --force"], "commands")
         t.equal(tripwire.requests, [], "sent to the Trash")
         t.equal(report.deleted.count, 3)
-        t.equal(report.problems.map(\.status), [.skipped("In use by container web-cache.")])
+        t.equal(report.problems.map(\.status), [.skipped("In use by the stopped container web-cache.")])
     }
 
     t.test("reports Docker's own error when it refuses") {

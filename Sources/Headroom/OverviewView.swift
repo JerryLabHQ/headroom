@@ -208,7 +208,7 @@ struct RowButton: ButtonStyle {
     var body: some View {
         let count = report.inTrash.count
         let title = Format.count(count, "item") + " from your last clean " + (count == 1 ? "is" : "are") + " in the Trash"
-        Note(symbol: "trash", title: title, text: "They still take up \(about(model.waitingInTrash)) until the Trash is emptied.") {
+        Note(symbol: "trash", title: title, text: "\(count == 1 ? "It still takes" : "They still take") up \(about(model.waitingInTrash)) until the Trash is emptied.") {
             Button("Show Result") { model.isReviewing = true }.probe("show-result")
         }
     }

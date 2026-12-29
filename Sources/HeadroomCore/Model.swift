@@ -85,7 +85,7 @@ public struct LastUsed: Hashable, Sendable {
     public var label: String {
         switch basis {
         case .opened: "Last opened"
-        case .projectChanged: "Project last changed"
+        case .projectChanged: "Project last changed or built"
         case .written: "Last written to"
         case .notRecorded: "Last changed; use isn't recorded"
         }
@@ -102,6 +102,12 @@ public struct FileIdentity: Hashable, Sendable {
     static func isGone(_ path: String) -> Bool {
         var s = stat()
         return lstat(path, &s) != 0 && errno == ENOENT
+    }
+
+    /// When the file at `path` last changed, in whole seconds.
+    static func modified(_ path: String) -> Int64? {
+        var s = stat()
+        return lstat(path, &s) == 0 ? Int64(s.st_mtimespec.tv_sec) : nil
     }
 
     /// The identity of whatever is at `path` now, without following a link.
@@ -151,6 +157,12 @@ public struct CleanItem: Identifiable, Hashable, Sendable {
     public var suggested: Bool
     /// Why the item isn't selected by default.
     public var note: String?
+    /// For a single file, when it had last changed at the time of the scan.
+    var modified: Int64?
+    /// The project it belongs to. Someone working anywhere in the project counts as using the item.
+    var project: String?
+    /// The start of the bundle identifiers of the apps that use it, if there are several.
+    var usedByApps: String?
     /// This item's entries in the scan's `ShareLedger`.
     var exclusive: Int64
     var shares: Range<Int>

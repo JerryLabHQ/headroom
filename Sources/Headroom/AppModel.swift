@@ -53,6 +53,8 @@ final class AppModel {
     // MARK: Scanning
 
     func startScan(_ scope: ScanScope = .wholeMac) {
+        guard !isReviewing else { return }  // the review sheet works on the current results
+        let scope = scope.normalised
         scan?.stop()
         phase = .scanning
         progress = ScanProgress()
@@ -197,26 +199,27 @@ final class AppModel {
     }
 
     func deleteForGood() { workInTrash { $0.emptyFromTrash($1) } }
-    func putBack() {
-        workInTrash({ $0.putBack($1) }) { [self] in
-            // Put restored items back in the lists as well.
-            let restored = report?.outcomes.filter { $0.status == .putBack }.map(\.item) ?? []
-            for item in restored where itemsByID[item.id] == nil {
-                itemsByID[item.id] = item
-                itemsByCategory[item.category, default: []].append(item)
-                itemsByCategory[item.category]?.sort { $0.frees > $1.frees }
-            }
-            addUpLists()
+    func putBack() { workInTrash { $0.putBack($1) } }
+
+    /// Puts restored items back in the lists, whether they were restored here or from Finder.
+    private func relistRestored() {
+        let restored = report?.outcomes.filter { $0.status == .putBack && itemsByID[$0.id] == nil }.map(\.item) ?? []
+        guard !restored.isEmpty else { return }
+        for item in restored {
+            itemsByID[item.id] = item
+            itemsByCategory[item.category, default: []].append(item)
+            itemsByCategory[item.category]?.sort { $0.frees > $1.frees }
         }
+        addUpLists()
     }
 
-    private func workInTrash(_ action: @escaping @Sendable (Cleaner, CleanReport) -> CleanReport, then: @escaping () -> Void = {}) {
+    private func workInTrash(_ action: @escaping @Sendable (Cleaner, CleanReport) -> CleanReport) {
         guard let cleaner, let report, !isWorkingInTrash else { return }
         isWorkingInTrash = true
         Task {
             self.report = await Task.detached(priority: .userInitiated) { action(cleaner, report) }.value
             isWorkingInTrash = false
-            then()
+            relistRestored()
         }
     }
 
