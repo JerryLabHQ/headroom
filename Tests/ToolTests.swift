@@ -30,7 +30,7 @@ func toolTests() {
 
     t.test("lists images, volumes and build cache, and what deleting each one means") {
         let home = newSample(filled: false), fake = docker()
-        let items = home.scan { $0.docker = DockerTool(path: fake.path) }.items
+        let items = home.scan { $0.docker = DockerTool(unchecked: fake.path) }.items
         func item(_ id: String) -> CleanItem? { items.first { $0.id == id } }
         t.equal(item("docker-image:sha256:aaa111")?.consequence, .download, "a published image")
         t.equal(item("docker-image:sha256:aaa111")?.frees, 400_000_000, "only the part no other image shares")
@@ -44,9 +44,9 @@ func toolTests() {
 
     t.test("a name that looks like an option never reaches the command line") {
         let home = newSample(filled: false), fake = docker()
-        let result = home.scan { $0.docker = DockerTool(path: fake.path) }
+        let result = home.scan { $0.docker = DockerTool(unchecked: fake.path) }
         t.expect(!result.items.contains { $0.name.contains("--all") }, "listed")
-        var environment = home.environment; environment.docker = DockerTool(path: fake.path)
+        var environment = home.environment; environment.docker = DockerTool(unchecked: fake.path)
         var bad = result.items.first { $0.id == "docker-volume:shop_pgdata" }!
         bad.removal = .tool(.dockerVolume("--all"))
         let calls = fake.calls().count
@@ -56,8 +56,8 @@ func toolTests() {
 
     t.test("deletes with Docker's own commands, by name, without forcing") {
         let home = newSample(filled: false), fake = docker(), tripwire = TripwireTrash()
-        var environment = home.environment; environment.docker = DockerTool(path: fake.path)
-        let result = home.scan { $0.docker = DockerTool(path: fake.path) }
+        var environment = home.environment; environment.docker = DockerTool(unchecked: fake.path)
+        let result = home.scan { $0.docker = DockerTool(unchecked: fake.path) }
         let chosen = result.items.filter { ["docker-image:sha256:bbb222", "docker-volume:shop_pgdata", "docker-build-cache", "docker-volume:cache_data"].contains($0.id) }
         let before = fake.calls().count
         let report = cleaner(result, environment, trash: tripwire).clean(chosen, ledger: result.ledger)
@@ -69,15 +69,24 @@ func toolTests() {
 
     t.test("reports Docker's own error when it refuses") {
         let home = newSample(filled: false), fake = docker("case \"$*\" in *' rm '*) echo 'volume is in use' >&2; exit 1;; esac")
-        var environment = home.environment; environment.docker = DockerTool(path: fake.path)
-        let result = home.scan { $0.docker = DockerTool(path: fake.path) }
+        var environment = home.environment; environment.docker = DockerTool(unchecked: fake.path)
+        let result = home.scan { $0.docker = DockerTool(unchecked: fake.path) }
         let report = cleaner(result, environment, trash: TripwireTrash()).clean(result.items.filter { $0.id == "docker-volume:shop_pgdata" }, ledger: result.ledger)
         t.equal(report.outcomes.first?.status, .failed("volume is in use"))
     }
 
     t.test("says so when Docker isn't running") {
         let home = newSample(filled: false), fake = standIn("docker", "echo 'Cannot connect to the Docker daemon' >&2; exit 1")
-        t.expect(home.scan { $0.docker = DockerTool(path: fake.path) }.unseen.contains { $0.place == "Docker" }, "not reported")
+        t.expect(home.scan { $0.docker = DockerTool(unchecked: fake.path) }.unseen.contains { $0.place == "Docker" }, "not reported")
+    }
+
+    t.test("won't run a docker command that Docker didn't sign") {
+        let fake = docker()
+        t.equal(DockerTool.isTrusted(at: fake.path), false, "an unsigned script")
+        t.equal(DockerTool.isTrusted(at: "/bin/ls"), false, "a program signed by someone else")
+        let real = "/Applications/Docker.app/Contents/Resources/bin/docker"
+        if FileManager.default.fileExists(atPath: real) { t.equal(DockerTool.isTrusted(at: real), true, "Docker's own") }
+        t.equal(fake.calls(), [], "it was run")
     }
 
     t.test("lists simulators and deletes them with simctl") {
@@ -89,8 +98,8 @@ func toolTests() {
         JSON
         ;; esac
         """)
-        var environment = home.environment; environment.simulators = SimulatorTool(path: fake.path)
-        let result = home.scan { $0.simulators = SimulatorTool(path: fake.path) }
+        var environment = home.environment; environment.simulators = SimulatorTool(unchecked: fake.path)
+        let result = home.scan { $0.simulators = SimulatorTool(unchecked: fake.path) }
         let phone = result.items.first { $0.id == "simulator:" + old }!
         t.equal(phone.name, "iPhone 14, iOS 16.4"); t.expect(phone.frees > 2_900_000, "size comes from the disk, got \(phone.frees)")
         t.equal(result.items.first { $0.id == "simulator:" + booted }?.isSelectable, false, "a running simulator")

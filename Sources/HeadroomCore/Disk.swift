@@ -1,5 +1,6 @@
 import CDisk
 import Foundation
+import Security
 
 struct DirectoryEntry {
     var name: String
@@ -121,6 +122,31 @@ public struct OpenFiles: Sendable {
     }
 }
 
+/// A command line tool that isn't part of macOS.
+///
+/// Programs this app starts inherit its Full Disk Access, and tools such as docker often live in folders any
+/// program can write to. So the tool's signature is checked, right before each run, against who should have made it.
+public struct ExternalTool: Sendable {
+    let path: String
+    /// A code signing requirement, or nil to run without checking (tests only).
+    let requirement: String?
+
+    static func team(_ id: String) -> String { "anchor apple generic and certificate leaf[subject.OU] = \"\(id)\"" }
+
+    var isTrusted: Bool {
+        guard let requirement else { return true }
+        var code: SecStaticCode?, rule: SecRequirement?
+        let flags = SecCSFlags(rawValue: kSecCSStrictValidate)
+        guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code) == errSecSuccess, let code,
+              SecRequirementCreateWithString(requirement as CFString, [], &rule) == errSecSuccess, let rule else { return false }
+        return SecStaticCodeCheckValidity(code, flags, rule) == errSecSuccess
+    }
+
+    func run(_ arguments: [String], timeout: TimeInterval) -> Shell.Output? {
+        isTrusted ? Shell.run(path, arguments, timeout: timeout) : nil
+    }
+}
+
 /// Runs a command line tool and collects what it prints.
 public enum Shell {
     public struct Output: Sendable { public var status: Int32; public var output: String; public var error: String }
@@ -130,6 +156,9 @@ public enum Shell {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: tool)
         process.arguments = arguments
+        // Nothing from this app's own environment that could change what a tool loads or talks to.
+        process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory(), "USER": NSUserName(),
+                               "TMPDIR": NSTemporaryDirectory(), "LANG": "en_US.UTF-8"]
         let out = Pipe(), err = Pipe()
         process.standardOutput = out; process.standardError = err; process.standardInput = FileHandle.nullDevice
         let finished = DispatchSemaphore(value: 0)

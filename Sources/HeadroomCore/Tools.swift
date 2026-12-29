@@ -10,13 +10,21 @@ public struct ToolListing: Sendable {
 
 /// Lists and deletes Docker images, volumes and build cache through the docker command.
 public struct DockerTool: Sendable {
-    public var path: String
-    public init(path: String) { self.path = path }
+    let tool: ExternalTool
+    /// Runs whatever is at `path`, unchecked. For tests; the app uses `find`.
+    public init(unchecked path: String) { tool = ExternalTool(path: path, requirement: nil) }
+    init(tool: ExternalTool) { self.tool = tool }
 
+    private static let signedBy = ExternalTool.team("9BNSXJN65R")  // Docker Inc
+    public static func isTrusted(at path: String) -> Bool { ExternalTool(path: SafetyPolicy.resolve(path), requirement: signedBy).isTrusted }
+
+    /// The first docker command that Docker Inc signed.
     static func find(home: String) -> DockerTool? {
-        ["/usr/local/bin/docker", "/opt/homebrew/bin/docker", home + "/.docker/bin/docker",
-         "/Applications/Docker.app/Contents/Resources/bin/docker", home + "/.orbstack/bin/docker"]
-            .first { FileManager.default.isExecutableFile(atPath: $0) }.map(DockerTool.init(path:))
+        let found = ["/Applications/Docker.app/Contents/Resources/bin/docker", "/usr/local/bin/docker", home + "/.docker/bin/docker",
+                     "/opt/homebrew/bin/docker"]
+            .filter { FileManager.default.isExecutableFile(atPath: $0) }
+            .map { ExternalTool(path: SafetyPolicy.resolve($0), requirement: signedBy) }
+        return (found.first(where: \.isTrusted) ?? found.first).map(DockerTool.init(tool:))
     }
 
     private struct Usage: Decodable {
@@ -32,7 +40,12 @@ public struct DockerTool: Sendable {
 
     public func list() -> ToolListing {
         var listing = ToolListing()
-        guard let run = Shell.run(path, ["system", "df", "-v", "--format", "{{json .}}"], timeout: 40), run.status == 0,
+        guard tool.isTrusted else {
+            listing.unseen.append(Unseen(place: "Docker", path: nil, reason: .toolUnavailable,
+                                         detail: "The docker command on this Mac isn't signed by Docker, so Headroom won't run it."))
+            return listing
+        }
+        guard let run = tool.run(["system", "df", "-v", "--format", "{{json .}}"], timeout: 40), run.status == 0,
               let usage = try? JSONDecoder().decode(Usage.self, from: Data(run.output.utf8)) else {
             listing.unseen.append(Unseen(place: "Docker", path: nil, reason: .toolUnavailable,
                                          detail: "Docker isn't running, so its images and volumes can't be listed. Start Docker, then scan again."))
@@ -48,7 +61,7 @@ public struct DockerTool: Sendable {
             let names = images.filter { $0.Repository != "<none>" && $0.Tag != "<none>" }.map { "\($0.Repository):\($0.Tag)" }
             let references = names.isEmpty ? [id] : names
             guard references.allSatisfy(Self.isSafe) else { continue }
-            let digests = Shell.run(path, ["image", "inspect", "--format", "{{len .RepoDigests}}", "--", id], timeout: 15)
+            let digests = tool.run(["image", "inspect", "--format", "{{len .RepoDigests}}", "--", id], timeout: 15)
             let canDownload = digests?.status == 0 && (Int(digests!.output.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0) > 0
             let users = (usage.Containers ?? []).filter { c in names.contains(c.Image) || names.contains(c.Image + ":latest") || id.contains(c.Image) }.map(\.Names)
             let inUse = users.first.map { "container \($0)" } ?? ((Int(first.Containers ?? "") ?? 0) > 0 ? "a container" : nil)
@@ -105,14 +118,16 @@ public struct DockerTool: Sendable {
 
 /// Lists and deletes simulated iPhones and iPads through Xcode's simctl.
 public struct SimulatorTool: Sendable {
-    public var path: String
-    public init(path: String) { self.path = path }
+    let tool: ExternalTool
+    public init(unchecked path: String) { tool = ExternalTool(path: path, requirement: nil) }
+    init(tool: ExternalTool) { self.tool = tool }
 
     /// simctl only comes with the full Xcode, not the Command Line Tools.
     static func find() -> SimulatorTool? {
         guard let developer = Shell.run("/usr/bin/xcode-select", ["-p"], timeout: 5), developer.status == 0 else { return nil }
         let path = developer.output.trimmingCharacters(in: .whitespacesAndNewlines) + "/usr/bin/simctl"
-        return FileManager.default.isExecutableFile(atPath: path) ? SimulatorTool(path: path) : nil
+        let tool = ExternalTool(path: SafetyPolicy.resolve(path), requirement: "anchor apple")
+        return FileManager.default.isExecutableFile(atPath: path) && tool.isTrusted ? SimulatorTool(tool: tool) : nil
     }
 
     private struct Listing: Decodable {
@@ -124,7 +139,7 @@ public struct SimulatorTool: Sendable {
 
     public func list() -> ToolListing {
         var listing = ToolListing()
-        guard let run = Shell.run(path, ["list", "-j", "devices", "runtimes"], timeout: 40), run.status == 0,
+        guard let run = tool.run(["list", "-j", "devices", "runtimes"], timeout: 40), run.status == 0,
               let found = try? JSONDecoder().decode(Listing.self, from: Data(run.output.utf8)) else {
             listing.unseen.append(Unseen(place: "Simulators", path: nil, reason: .toolUnavailable, detail: "Xcode didn't return its list of simulators."))
             return listing
@@ -158,32 +173,34 @@ struct ToolRunner: Sendable {
     var simulators: SimulatorTool?
 
     /// The exact command. Nothing is ever forced, so Docker itself refuses anything a container still uses.
-    func command(for action: ToolCommand) -> (tool: String, arguments: [String])? {
+    func command(for action: ToolCommand) -> (tool: ExternalTool, arguments: [String])? {
         switch action {
         case .dockerImage(let references):
             guard let docker, references.allSatisfy(DockerTool.isSafe) else { return nil }
-            return (docker.path, ["image", "rm", "--"] + references)
+            return (docker.tool, ["image", "rm", "--"] + references)
         case .dockerVolume(let name):
             guard let docker, DockerTool.isSafe(name) else { return nil }
-            return (docker.path, ["volume", "rm", "--", name])
+            return (docker.tool, ["volume", "rm", "--", name])
         case .dockerBuildCache:
             guard let docker else { return nil }
-            return (docker.path, ["builder", "prune", "--force"])
+            return (docker.tool, ["builder", "prune", "--force"])
         case .simulatorDevice(let udid):
             guard let simulators, UUID(uuidString: udid) != nil else { return nil }
-            return (simulators.path, ["delete", udid])
+            return (simulators.tool, ["delete", udid])
         case .simulatorRuntime(let id):
             guard let simulators, DockerTool.isSafe(id) else { return nil }
-            return (simulators.path, ["runtime", "delete", id])
+            return (simulators.tool, ["runtime", "delete", id])
         }
     }
 
     func run(_ action: ToolCommand) -> String? {
         guard let (tool, arguments) = command(for: action) else { return "The tool that manages it isn't available." }
-        guard let result = Shell.run(tool, arguments, timeout: 300) else { return "\((tool as NSString).lastPathComponent) didn't respond." }
+        let name = (tool.path as NSString).lastPathComponent
+        guard tool.isTrusted else { return "The \(name) command isn't signed by its maker, so it wasn't run." }
+        guard let result = tool.run(arguments, timeout: 300) else { return "\(name) didn't respond." }
         guard result.status == 0 else {
             let message = result.error.trimmingCharacters(in: .whitespacesAndNewlines)
-            return message.isEmpty ? "\((tool as NSString).lastPathComponent) reported an error." : message
+            return message.isEmpty ? "\(name) reported an error." : message
         }
         return nil
     }

@@ -106,7 +106,7 @@ struct SampleHome {
         file("Documents/thesis/chapter-one.txt", text: "Years of work\n")
         file("Documents/tax-2023.pdf", megabytes: 1.5)
         file("Downloads/old-installer.dmg", megabytes: 3); file("Downloads/just-arrived.zip", megabytes: 2, date: recent)
-        file("Movies/holiday.mov", megabytes: 6)
+        file("Movies/holiday.mov", megabytes: scale > 1 ? 110 / Double(scale) : 6)  // big enough to be listed by the app
         file("Library/Keychains/login.keychain-db", megabytes: 1.2)
         file("Library/Mail/V10/mailbox", megabytes: 1.2)
         file("Library/Messages/chat.db", megabytes: 1.2)

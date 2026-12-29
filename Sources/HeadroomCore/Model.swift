@@ -19,7 +19,7 @@ public enum Category: String, CaseIterable, Codable, Sendable, Identifiable {
         case .logs: "Logs and reports"
         case .temporary: "Temporary files"
         case .leftovers: "Removed apps"
-        case .downloads: "Downloads and installers"
+        case .downloads: "Old downloads"
         case .largeFiles: "Large files"
         case .unidentified: "App data and unknowns"
         }
@@ -97,6 +97,12 @@ public struct FileIdentity: Hashable, Sendable {
     public var device: Int32
     public var inode: UInt64
     public init(device: Int32, inode: UInt64) { self.device = device; self.inode = inode }
+
+    /// Whether nothing is there. A folder macOS won't let us look at doesn't count as empty.
+    static func isGone(_ path: String) -> Bool {
+        var s = stat()
+        return lstat(path, &s) != 0 && errno == ENOENT
+    }
 
     /// The identity of whatever is at `path` now, without following a link.
     public static func current(_ path: String) -> (identity: FileIdentity, mode: mode_t)? {
@@ -264,8 +270,8 @@ public enum Format {
         case ..<1: return "Today"
         case 1: return "Yesterday"
         case 2..<60: return "\(days) days ago"
-        case 60..<730: return "\(days / 30) months ago"
-        default: return "\(days / 365) years ago"
+        case 60..<700: return "\(days / 30) months ago"
+        default: return "\(Int((Double(days) / 365).rounded())) years ago"
         }
     }
     public static func count(_ n: Int, _ one: String, _ many: String? = nil) -> String {

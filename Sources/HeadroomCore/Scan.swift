@@ -105,6 +105,7 @@ public struct ScanProgress: Sendable {
     public var current = ""
     public var found: [Found] = []
     public var isFinishing = false
+    public init() {}
 }
 
 public final class ScanResult: @unchecked Sendable {

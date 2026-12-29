@@ -117,12 +117,9 @@ public struct Cleaner: Sendable {
         var report = report
         for i in report.outcomes.indices {
             guard case .trashed(let path) = report.outcomes[i].status else { continue }
-            guard let now = FileIdentity.current(path) else {
-                // The person already emptied the Trash.
-                report.outcomes[i].status = .deleted
-                continue
-            }
-            guard now.identity == report.outcomes[i].identity else {
+            // The person may have emptied the Trash already.
+            if FileIdentity.isGone(path) { report.outcomes[i].status = .deleted; continue }
+            guard FileIdentity.current(path)?.identity == report.outcomes[i].identity else {
                 report.outcomes[i].status = .failed("Something else is in its place in the Trash.")
                 continue
             }
@@ -139,6 +136,16 @@ public struct Cleaner: Sendable {
         return report
     }
 
+    /// Looks again at a finished clean, in case the Trash was emptied from Finder since.
+    public func refresh(_ report: CleanReport) -> CleanReport {
+        var report = report
+        for i in report.outcomes.indices {
+            if case .trashed(let path) = report.outcomes[i].status, FileIdentity.isGone(path) { report.outcomes[i].status = .deleted }
+        }
+        report.freeAfter = FreeSpace.now(report.volumePath)
+        return report
+    }
+
     /// Moves everything this report trashed back to where it was.
     public func putBack(_ report: CleanReport) -> CleanReport {
         var report = report
@@ -148,7 +155,7 @@ public struct Cleaner: Sendable {
                 report.outcomes[i].status = .failed("It's no longer in the Trash.")
                 continue
             }
-            guard FileIdentity.current(original) == nil else {
+            guard FileIdentity.isGone(original) else {
                 report.outcomes[i].status = .failed("There's already something at its old location. It's still in the Trash.")
                 continue
             }
