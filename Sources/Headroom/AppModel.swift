@@ -273,7 +273,7 @@ final class AppModel {
             let report = report.flatMap { ids.contains($0.id) ? $0 : nil }, cleaner = cleaner, history = history
             // This session's last clean goes through its report, which knows more than what's saved.
             let saved = records.filter { ids.contains($0.id) && (cleaner == nil || $0.id != report?.id) }, root = root
-            let (newReport, changed, free) = await Task.detached(priority: .userInitiated) {
+            let (newReport, changed) = await Task.detached(priority: .userInitiated) {
                 let newReport = report.flatMap { report in cleaner.map { cleaner in
                     switch action {
                     case .look: cleaner.refresh(report)
@@ -282,16 +282,24 @@ final class AppModel {
                     }
                 } }
                 let changed = saved.map { history.apply(action, to: $0) }
-                return (newReport, changed, action == .deleteForGood ? FreeSpace.settled(root) : FreeSpace.now(root))
+                return (newReport, changed)
             }.value
             // A new scan may have started in the meantime, and it begins without a report.
             if let newReport, self.report?.id == newReport.id { self.report = newReport }
             for record in changed + [newReport.flatMap(CleanRecord.init)].compactMap({ $0 }) {
                 if let i = records.firstIndex(where: { $0.id == record.id }), records[i] != record { records[i] = record }
             }
-            if result != nil { freeNow = free }
             if action != .look { workingOn = nil }
+            if result != nil { measureFreeSpace(at: root, afterDeleting: action == .deleteForGood) }
             relistRestored()
+        }
+    }
+
+    /// Apart from the work itself, because macOS can take a few seconds to count deleted space as free.
+    private func measureFreeSpace(at root: String, afterDeleting: Bool) {
+        Task {
+            let free = await Task.detached { afterDeleting ? FreeSpace.settled(root) : FreeSpace.now(root) }.value
+            if root == self.root { freeNow = free }
         }
     }
 
