@@ -1,7 +1,10 @@
 #include "cdisk.h"
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <libproc.h>
+#include <spawn.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/attr.h>
@@ -134,4 +137,37 @@ int64_t cd_volume_used(const char *path) {
     struct { uint32_t length; off_t used; } __attribute__((packed)) out;
     if (getattrlist(s.f_mntonname, &al, &out, sizeof out, 0) != 0) return -1;
     return (int64_t)out.used;
+}
+
+int cd_spawn(const char *path, char *const argv[], char *const envp[], int out_fd, int err_fd, int32_t *pid) {
+    // Not in the public headers, but it's what browsers and debuggers use to start programs that aren't part of them.
+    int (*disclaim)(posix_spawnattr_t *, int) = dlsym(RTLD_DEFAULT, "responsibility_spawnattrs_setdisclaim");
+    if (!disclaim) return ENOTSUP;
+    posix_spawnattr_t attributes;
+    posix_spawn_file_actions_t files;
+    int error = posix_spawnattr_init(&attributes);
+    if (error) return error;
+    if ((error = posix_spawn_file_actions_init(&files))) { posix_spawnattr_destroy(&attributes); return error; }
+    if (!(error = disclaim(&attributes, 1)) &&
+        !(error = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT)) &&
+        !(error = posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0)) &&
+        !(error = posix_spawn_file_actions_adddup2(&files, out_fd, 1)) &&
+        !(error = posix_spawn_file_actions_adddup2(&files, err_fd, 2)))
+        error = posix_spawn(pid, path, &files, &attributes, argv, envp);
+    posix_spawn_file_actions_destroy(&files);
+    posix_spawnattr_destroy(&attributes);
+    return error;
+}
+
+int32_t cd_responsible_pid(int32_t pid) {
+    pid_t (*responsible)(pid_t) = dlsym(RTLD_DEFAULT, "responsibility_get_pid_responsible_for_pid");
+    return responsible ? responsible(pid) : -1;
+}
+
+int cd_move_back(const char *from, const char *parent, const char *name) {
+    int fd = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY);
+    if (fd < 0) return errno;
+    int error = renameatx_np(AT_FDCWD, from, fd, name, RENAME_EXCL) == 0 ? 0 : errno;
+    close(fd);
+    return error;
 }

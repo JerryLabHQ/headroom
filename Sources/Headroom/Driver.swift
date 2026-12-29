@@ -31,6 +31,8 @@ final class Driver {
             case "readonly": model.isReadOnly = true
             case "folder": model.startScan(.folder(argument))
             case "mac": model.isReadOnly = true; model.startScan()
+            case "watch": watch()
+            case "longest-pause": log(String(format: "longest pause on the main thread: %.0f ms", longest * 1000)); longest = 0
             case "ready": while model.phase != .ready { try? await Task.sleep(for: .milliseconds(100)) }
             case "wait": try? await Task.sleep(for: .milliseconds(Int(argument) ?? 500))
             case "appearance": NSApp.appearance = NSAppearance(named: argument == "dark" ? .darkAqua : .aqua)
@@ -53,6 +55,19 @@ final class Driver {
                 for i in (model.result?.items ?? []).filter({ $0.path != nil }).sorted(by: { $0.onDisk > $1.onDisk }).prefix(Int(argument) ?? 10) { log("top\t\(i.onDisk)\t\(i.frees)\t\(i.path!)") }
             case "quit": NSApp.terminate(nil)
             default: log("unknown step \(line)")
+            }
+        }
+    }
+
+    private var longest = 0.0
+    /// Notes the longest time the main thread was too busy to respond.
+    private func watch() {
+        Task { @MainActor in
+            var last = ProcessInfo.processInfo.systemUptime
+            while true {
+                try? await Task.sleep(for: .milliseconds(5))
+                let now = ProcessInfo.processInfo.systemUptime
+                longest = max(longest, now - last - 0.005); last = now
             }
         }
     }

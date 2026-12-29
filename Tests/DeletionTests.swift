@@ -97,6 +97,18 @@ func deletionTests() {
         t.expect(FileManager.default.fileExists(atPath: item.path! + "/new.txt"), "the new folder was overwritten")
     }
 
+    t.test("putting back doesn't follow a link planted where the folder was") {
+        let home = newSample(), result = home.scan(), elsewhere = newFolder("elsewhere")
+        let c = cleaner(result, home.environment, trash: FolderTrash(folder: newFolder("trash")))
+        let item = result.items.first { $0.path!.hasSuffix(".npm/_cacache") }!
+        let report = c.clean([item], ledger: result.ledger)
+        try FileManager.default.moveItem(atPath: home.path + "/.npm", toPath: home.path + "/.npm-old")
+        try FileManager.default.createSymbolicLink(atPath: home.path + "/.npm", withDestinationPath: elsewhere)
+        let restored = c.putBack(report)
+        if case .failed = restored.outcomes[0].status {} else { t.expect(false, "should have refused, got \(restored.outcomes[0].status)") }
+        t.equal(try FileManager.default.contentsOfDirectory(atPath: elsewhere), [], "moved through the link")
+    }
+
     t.test("deleting for good removes only this clean's items from the Trash") {
         let home = newSample(), folder = newFolder("trash"), result = home.scan()
         try "someone else's".write(toFile: folder + "/already-here.txt", atomically: true, encoding: .utf8)

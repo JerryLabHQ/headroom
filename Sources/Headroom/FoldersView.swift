@@ -11,9 +11,15 @@ import SwiftUI
 
     private var roots: [Node] { model.result?.roots.sorted { $0.total > $1.total } ?? [] }
 
+    private func rootName(_ node: Node) -> String {
+        if node.name == NSHomeDirectory() { return "Home folder" }
+        if node.name.hasPrefix("/private/var/folders/") { return "Temporary files for your account" }
+        return Format.path(node.name)
+    }
+
     private var rows: [Row] {
         guard let current = trail.last else {
-            return roots.map { Row(node: $0, name: Format.path($0.name), bytes: $0.total, files: $0.files) }
+            return roots.map { Row(node: $0, name: rootName($0), bytes: $0.total, files: $0.files) }
         }
         var rows = current.children.filter { $0.total > 0 }.map { Row(node: $0, name: $0.name, bytes: $0.total, files: $0.files) }
         let loose = current.total - current.children.reduce(0) { $0 + $1.total }
@@ -66,7 +72,7 @@ import SwiftUI
             if roots.count > 1 { crumb("This Mac", depth: 0) }
             ForEach(Array(trail.enumerated()), id: \.offset) { index, node in
                 if index > 0 || roots.count > 1 { Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary) }
-                crumb(index == 0 ? Format.path(node.name) : node.name, depth: index + 1)
+                crumb(index == 0 ? rootName(node) : node.name, depth: index + 1)
             }
             Spacer()
             if let node = trail.last { Text(Format.bytes(node.total)).fontWeight(.medium).monospacedDigit() }

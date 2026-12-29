@@ -20,6 +20,6 @@ let package = Package(
         // Read-only command line scan, used to compare the app's numbers with du.
         .executableTarget(name: "headroom-scan", dependencies: ["HeadroomCore"], path: "Sources/HeadroomScan"),
         // Tests. A plain executable because the Command Line Tools don't include XCTest.
-        .executableTarget(name: "HeadroomTests", dependencies: ["HeadroomCore"], path: "Tests"),
+        .executableTarget(name: "HeadroomTests", dependencies: ["HeadroomCore", "CDisk"], path: "Tests"),
     ]
 )

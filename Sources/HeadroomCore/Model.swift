@@ -21,7 +21,7 @@ public enum Category: String, CaseIterable, Codable, Sendable, Identifiable {
         case .leftovers: "Removed apps"
         case .downloads: "Old downloads"
         case .largeFiles: "Large files"
-        case .unidentified: "App data and unknowns"
+        case .unidentified: "Other large folders"
         }
     }
 
@@ -271,7 +271,7 @@ public enum Format {
         case 1: return "Yesterday"
         case 2..<60: return "\(days) days ago"
         case 60..<700: return "\(days / 30) months ago"
-        default: return "\(Int((Double(days) / 365).rounded())) years ago"
+        default: return "\((days + 30) / 365) years ago"
         }
     }
     public static func count(_ n: Int, _ one: String, _ many: String? = nil) -> String {

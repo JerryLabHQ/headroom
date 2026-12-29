@@ -124,26 +124,27 @@ public struct OpenFiles: Sendable {
 
 /// A command line tool that isn't part of macOS.
 ///
-/// Programs this app starts inherit its Full Disk Access, and tools such as docker often live in folders any
-/// program can write to. So the tool's signature is checked, right before each run, against who should have made it.
+/// Tools such as docker often live in folders any program can write to, so the tool's signature is checked right
+/// before each run against who should have made it. `Shell` also starts it without this app's Full Disk Access.
 public struct ExternalTool: Sendable {
     let path: String
     /// A code signing requirement, or nil to run without checking (tests only).
     let requirement: String?
+    var environment: [String: String] = [:]
 
     static func team(_ id: String) -> String { "anchor apple generic and certificate leaf[subject.OU] = \"\(id)\"" }
 
     var isTrusted: Bool {
         guard let requirement else { return true }
         var code: SecStaticCode?, rule: SecRequirement?
-        let flags = SecCSFlags(rawValue: kSecCSStrictValidate)
+        let flags = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckAllArchitectures | kSecCSCheckNestedCode)
         guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code) == errSecSuccess, let code,
               SecRequirementCreateWithString(requirement as CFString, [], &rule) == errSecSuccess, let rule else { return false }
         return SecStaticCodeCheckValidity(code, flags, rule) == errSecSuccess
     }
 
     func run(_ arguments: [String], timeout: TimeInterval) -> Shell.Output? {
-        isTrusted ? Shell.run(path, arguments, timeout: timeout) : nil
+        isTrusted ? Shell.run(path, arguments, timeout: timeout, environment: environment) : nil
     }
 }
 
@@ -151,28 +152,34 @@ public struct ExternalTool: Sendable {
 public enum Shell {
     public struct Output: Sendable { public var status: Int32; public var output: String; public var error: String }
 
-    public static func run(_ tool: String, _ arguments: [String], timeout: TimeInterval) -> Output? {
-        guard FileManager.default.isExecutableFile(atPath: tool) else { return nil }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: tool)
-        process.arguments = arguments
+    public static func run(_ tool: String, _ arguments: [String], timeout: TimeInterval, environment extra: [String: String] = [:]) -> Output? {
         // Nothing from this app's own environment that could change what a tool loads or talks to.
-        process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory(), "USER": NSUserName(),
-                               "TMPDIR": NSTemporaryDirectory(), "LANG": "en_US.UTF-8"]
+        let environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory(), "USER": NSUserName(),
+                           "TMPDIR": NSTemporaryDirectory(), "LANG": "en_US.UTF-8"].merging(extra) { $1 }
+        var argv = ([tool] + arguments).map { strdup($0) } + [nil], envp = environment.map { strdup($0 + "=" + $1) } + [nil]
+        defer { (argv + envp).forEach { free($0) } }
         let out = Pipe(), err = Pipe()
-        process.standardOutput = out; process.standardError = err; process.standardInput = FileHandle.nullDevice
-        let finished = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in finished.signal() }
-        do { try process.run() } catch { return nil }
+        var pid: Int32 = 0
+        guard cd_spawn(tool, &argv, &envp, out.fileHandleForWriting.fileDescriptor, err.fileHandleForWriting.fileDescriptor, &pid) == 0 else { return nil }
+        try? out.fileHandleForWriting.close(); try? err.fileHandleForWriting.close()
+
         final class Sink: @unchecked Sendable { var data = Data() }
         let outSink = Sink(), errSink = Sink(), readers = DispatchGroup()
         for (pipe, sink) in [(out, outSink), (err, errSink)] {
             readers.enter()
             DispatchQueue.global().async { sink.data = pipe.fileHandleForReading.readDataToEndOfFile(); readers.leave() }
         }
-        if finished.wait(timeout: .now() + timeout) == .timedOut { process.terminate(); return nil }
+        final class Exit: @unchecked Sendable { var status: Int32 = 0 }
+        let exit = Exit(), finished = DispatchSemaphore(value: 0), child = pid
+        DispatchQueue.global().async {
+            while waitpid(child, &exit.status, 0) == -1, errno == EINTR {}
+            finished.signal()
+        }
+        if finished.wait(timeout: .now() + timeout) == .timedOut { kill(child, SIGTERM); return nil }
         _ = readers.wait(timeout: .now() + 2)
-        return Output(status: process.terminationStatus, output: String(decoding: outSink.data, as: UTF8.self),
-                      error: String(decoding: errSink.data, as: UTF8.self))
+        // The exit code, or 128 plus the signal that stopped it.
+        let signal = exit.status & 0x7f
+        return Output(status: signal == 0 ? (exit.status >> 8) & 0xff : 128 + signal,
+                      output: String(decoding: outSink.data, as: UTF8.self), error: String(decoding: errSink.data, as: UTF8.self))
     }
 }

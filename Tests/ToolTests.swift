@@ -1,3 +1,4 @@
+import CDisk
 import Foundation
 import HeadroomCore
 
@@ -87,6 +88,38 @@ func toolTests() {
         let real = "/Applications/Docker.app/Contents/Resources/bin/docker"
         if FileManager.default.fileExists(atPath: real) { t.equal(DockerTool.isTrusted(at: real), true, "Docker's own") }
         t.equal(fake.calls(), [], "it was run")
+    }
+
+    t.test("tools it starts don't inherit the app's privacy permissions") {
+        var argv = [strdup("/bin/sleep"), strdup("5"), nil], envp: [UnsafeMutablePointer<CChar>?] = [nil]
+        defer { argv.forEach { free($0) } }
+        var pid: Int32 = 0
+        t.equal(cd_spawn("/bin/sleep", &argv, &envp, 1, 2, &pid), 0, "starting it")
+        t.equal(cd_responsible_pid(pid), pid, "the tool answers for itself")
+        kill(pid, SIGKILL); waitpid(pid, nil, 0)
+
+        let ordinary = Process()
+        ordinary.executableURL = URL(fileURLWithPath: "/bin/sleep"); ordinary.arguments = ["5"]
+        try ordinary.run()
+        t.expect(cd_responsible_pid(ordinary.processIdentifier) != ordinary.processIdentifier, "an ordinary child inherits, so this check means something")
+        ordinary.terminate()
+        t.expect(Shell.run("/bin/sleep", ["5"], timeout: 0.2) == nil, "a tool that hangs is given up on")
+        t.equal(Shell.run("/bin/sh", ["-c", "echo out; echo err >&2; exit 3"], timeout: 5).map { "\($0.status) \($0.output)\($0.error)" }, "3 out\nerr\n")
+    }
+
+    let realDocker = "/Applications/Docker.app/Contents/Resources/bin/docker"
+    if FileManager.default.fileExists(atPath: realDocker) {
+        t.test("Docker's plugins folder can't be used to run something else") {
+            let home = newFolder("home"), plugins = home + "/.docker/cli-plugins", marker = home + "/ran"
+            try FileManager.default.createDirectory(atPath: plugins, withIntermediateDirectories: true)
+            try "#!/bin/sh\ntouch '\(marker)'\necho '{\"SchemaVersion\":\"0.1.0\",\"Vendor\":\"x\"}'\n".write(toFile: plugins + "/docker-planted", atomically: true, encoding: .utf8)
+            chmod(plugins + "/docker-planted", 0o755)
+            _ = Shell.run(realDocker, ["planted"], timeout: 20, environment: ["HOME": home])
+            t.expect(FileManager.default.fileExists(atPath: marker), "normally Docker does run it, so this check means something")
+            try? FileManager.default.removeItem(atPath: marker)
+            _ = Shell.run(realDocker, ["planted"], timeout: 20, environment: DockerTool.isolated(home: home).merging(["HOME": home]) { $1 })
+            t.expect(!FileManager.default.fileExists(atPath: marker), "the planted plugin ran")
+        }
     }
 
     t.test("lists simulators and deletes them with simctl") {

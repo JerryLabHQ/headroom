@@ -23,8 +23,17 @@ public struct DockerTool: Sendable {
         let found = ["/Applications/Docker.app/Contents/Resources/bin/docker", "/usr/local/bin/docker", home + "/.docker/bin/docker",
                      "/opt/homebrew/bin/docker"]
             .filter { FileManager.default.isExecutableFile(atPath: $0) }
-            .map { ExternalTool(path: SafetyPolicy.resolve($0), requirement: signedBy) }
+            .map { ExternalTool(path: SafetyPolicy.resolve($0), requirement: signedBy, environment: isolated(home: home)) }
         return (found.first(where: \.isTrusted) ?? found.first).map(DockerTool.init(tool:))
+    }
+
+    /// Docker loads plugins from, and connects to wherever is set in, a folder any program can write to. This gives
+    /// it an empty one, so it runs only its own code and only ever reaches the Docker on this Mac.
+    public static func isolated(home: String) -> [String: String] {
+        let sockets = [home + "/.docker/run/docker.sock", "/var/run/docker.sock"]
+        let socket = sockets.first { FileManager.default.fileExists(atPath: $0) } ?? sockets[0]
+        // /var/empty belongs to macOS and nothing can be put in it.
+        return ["DOCKER_CONFIG": "/var/empty", "DOCKER_HOST": "unix://" + socket, "DOCKER_BUILDKIT": "0"]
     }
 
     private struct Usage: Decodable {

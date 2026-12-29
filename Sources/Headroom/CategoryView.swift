@@ -65,7 +65,7 @@ import SwiftUI
             }
             .width(min: 150)
             TableColumn("Belongs to", value: \.owner.name, comparator: .localizedStandard) { item in
-                Text(item.owner.name).lineLimit(1).truncationMode(.middle).foregroundStyle(item.owner.kind == .unknown ? .secondary : .primary)
+                Text(item.owner.name).lineLimit(1).truncationMode(.middle).help(item.owner.name).foregroundStyle(item.owner.kind == .unknown ? .secondary : .primary)
             }
             .width(100)
             TableColumn("Last used", value: \.lastUsedSort) { item in

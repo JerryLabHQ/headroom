@@ -40,4 +40,15 @@ int64_t cd_volume_used(const char *path);
 
 /// Actual free bytes on the volume holding `path`, or -1.
 int64_t cd_free_bytes(const char *path);
+
+/// Starts a program that answers for itself in macOS's privacy checks, so it doesn't inherit this app's
+/// Full Disk Access. Closes every other open file in the child. Returns 0 or an errno; refuses with ENOTSUP
+/// if macOS can't separate the two.
+int cd_spawn(const char *path, char *const argv[], char *const envp[], int out_fd, int err_fd, int32_t *pid);
+
+/// The process whose privacy permissions apply to `pid`, or -1.
+int32_t cd_responsible_pid(int32_t pid);
+
+/// Moves `from` to `parent`/`name`. Fails instead of following a link anywhere in `parent` or replacing anything.
+int cd_move_back(const char *from, const char *parent, const char *name);
 #endif

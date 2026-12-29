@@ -159,10 +159,13 @@ public struct Cleaner: Sendable {
                 report.outcomes[i].status = .failed("There's already something at its old location. It's still in the Trash.")
                 continue
             }
-            do {
-                try FileManager.default.moveItem(atPath: path, toPath: original)
-                report.outcomes[i].status = .putBack
-            } catch { report.outcomes[i].status = .failed("It's still in the Trash. \(error.localizedDescription)") }
+            let place = original as NSString
+            switch cd_move_back(path, place.deletingLastPathComponent, place.lastPathComponent) {
+            case 0: report.outcomes[i].status = .putBack
+            case ENOENT: report.outcomes[i].status = .failed("The folder it came from is gone. It's still in the Trash.")
+            case ELOOP: report.outcomes[i].status = .failed("The folder it came from now points somewhere else. It's still in the Trash.")
+            case let error: report.outcomes[i].status = .failed("It's still in the Trash. \(String(cString: strerror(error))).")
+            }
         }
         report.freeAfter = FreeSpace.now(report.volumePath)
         return report
