@@ -49,6 +49,6 @@ int cd_spawn(const char *path, char *const argv[], char *const envp[], int out_f
 /// The process whose privacy permissions apply to `pid`, or -1.
 int32_t cd_responsible_pid(int32_t pid);
 
-/// Moves `from` to `parent`/`name`. Fails instead of following a link anywhere in `parent` or replacing anything.
+/// Moves `from` to `parent`/`name`. Fails instead of following a link anywhere on either side, or replacing anything.
 int cd_move_back(const char *from, const char *parent, const char *name);
 #endif

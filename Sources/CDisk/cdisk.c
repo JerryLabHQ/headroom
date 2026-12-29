@@ -167,7 +167,7 @@ int32_t cd_responsible_pid(int32_t pid) {
 int cd_move_back(const char *from, const char *parent, const char *name) {
     int fd = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY);
     if (fd < 0) return errno;
-    int error = renameatx_np(AT_FDCWD, from, fd, name, RENAME_EXCL) == 0 ? 0 : errno;
+    int error = renameatx_np(AT_FDCWD, from, fd, name, RENAME_EXCL | RENAME_NOFOLLOW_ANY) == 0 ? 0 : errno;
     close(fd);
     return error;
 }

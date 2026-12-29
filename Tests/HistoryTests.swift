@@ -189,30 +189,72 @@ func historyTests() {
         }
     }
 
-    t.test("the saved list can't be used to delete something outside the Trash") {
-        let c = cleaned(only: [".npm/_cacache"]), thesis = c.home.path + "/Documents/thesis", before = manifest(thesis)
-        // As if the file had been edited to point at a real folder, identity and all.
-        let file = c.history.folder + "/\(c.record.id.uuidString).json"
-        var inode = stat(); lstat(thesis, &inode)
-        var there = stat(); lstat(place(c.record.entries[0]), &there)
-        let edited = try String(contentsOfFile: file, encoding: .utf8)
-            .replacingOccurrences(of: place(c.record.entries[0]).replacingOccurrences(of: "/", with: "\\/"), with: thesis.replacingOccurrences(of: "/", with: "\\/"))
-            .replacingOccurrences(of: "\"inode\":\(there.st_ino)", with: "\"inode\":\(inode.st_ino)")
-        try edited.write(toFile: file, atomically: true, encoding: .utf8)
+    /// Changes where a saved clean says its only item is, identity and all, as another program could.
+    func edit(_ c: (home: SampleHome, before: [String: String], trash: FolderTrash, history: CleanHistory, record: CleanRecord),
+              trashed: String? = nil, original: String? = nil) throws -> CleanRecord {
+        func json(_ path: String) -> String { path.replacingOccurrences(of: "/", with: "\\/") }
+        let file = c.history.folder + "/\(c.record.id.uuidString).json", entry = c.record.entries[0]
+        var text = try String(contentsOfFile: file, encoding: .utf8)
+        if let trashed {
+            var was = stat(), now = stat(); lstat(place(entry), &was); lstat(trashed, &now)
+            text = text.replacingOccurrences(of: json(place(entry)), with: json(trashed)).replacingOccurrences(of: "\"inode\":\(was.st_ino)", with: "\"inode\":\(now.st_ino)")
+        }
+        if let original { text = text.replacingOccurrences(of: "\"path\":\"\(json(entry.path!))\"", with: "\"path\":\"\(json(original))\"") }
+        try text.write(toFile: file, atomically: true, encoding: .utf8)
         let record = c.history.load().records[0]
-        t.equal(place(record.entries[0]), thesis, "the test didn't edit the file")
-        let after = c.history.apply(.deleteForGood, to: record)
-        t.expect(after.entries[0].problem != nil && after.inTrash.count == 1, "\(after.entries[0].status)")
-        t.equal(manifest(thesis), before, "the folder")
+        if let trashed { t.equal(place(record.entries[0]), trashed, "the test didn't edit the file") }
+        if let original { t.equal(record.entries[0].path, original, "the test didn't edit the file") }
+        return record
+    }
+
+    t.test("an edited history can't delete or move something that isn't in the Trash") {
+        for action in [TrashAction.deleteForGood, .putBack(only: nil)] {
+            let c = cleaned(only: [".npm/_cacache"]), thesis = c.home.path + "/Documents/thesis", before = manifest(thesis)
+            let after = c.history.apply(action, to: try edit(c, trashed: thesis))
+            t.expect(after.entries[0].problem != nil && after.inTrash.count == 1, "\(action): \(after.entries[0].status)")
+            t.equal(manifest(thesis), before, "\(action): the folder")
+            t.expect(!FileManager.default.fileExists(atPath: c.record.entries[0].path!), "\(action): moved it")
+        }
+    }
+
+    t.test("an edited history can't put something in a protected location") {
+        let agent = NSHomeDirectory() + "/.ssh/headroom-test-\(getpid())", c = cleaned(only: [".npm/_cacache"])
+        for target in [agent, "/Library/headroom-test", c.home.path + "/Documents/../headroom-test", "relative/headroom-test"] {
+            let after = CleanHistory(folder: newFolder("other"), trash: c.trash).apply(.putBack(only: nil), to: try edit(c, original: target))
+            t.expect(after.inTrash.count == 1 && after.entries[0].problem != nil, "\(target): \(after.entries[0].status)")
+            t.expect(!FileManager.default.fileExists(atPath: target), "\(target) was made")
+            try c.history.save(c.record)
+        }
     }
 
     t.test("only real Trash folders count as the Trash") {
         let trash = SystemTrash(), home = NSHomeDirectory(), me = getuid()
-        for path in [home + "/.Trash/node_modules", "/Volumes/Backup/.Trashes/\(me)/old.zip"] { t.expect(trash.holds(path), "\(path) should count") }
-        for path in [home + "/.Trash", home + "/.Trash/", home + "/.Trash/../Documents", home + "/.Trash/a/b", home + "/Documents", "/", "",
-                     "/Volumes/Backup/.Trashes/\(me)", "/Volumes/Backup/.Trashes/\(me + 1)/old.zip", home + "/x/.Trash/a", ".Trash/a"] {
+        t.expect(trash.holds(home + "/.Trash/node_modules"), "your Trash should count")
+        for path in [home + "/.Trash", home + "/.Trash/", home + "/.Trash/../Documents", home + "/.Trash/a/b", home + "/Documents", "/", "", ".Trash/a"] {
             t.expect(!trash.holds(path), "\(path) shouldn't count")
         }
+        // A folder that's only named like another disk's Trash, and a link in place of one.
+        let place = newFolder("disk"), documents = newFolder("documents")
+        try FileManager.default.createDirectory(atPath: place + "/.Trashes/\(me)", withIntermediateDirectories: true)
+        t.expect(!trash.holds(place + "/.Trashes/\(me)/old.zip"), "it isn't at the top of a disk")
+        try FileManager.default.createDirectory(atPath: place + "/two/.Trashes", withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: place + "/two/.Trashes/\(me)", withDestinationPath: documents)
+        t.expect(!trash.holds(place + "/two/.Trashes/\(me)/old.zip"), "it's a link")
+    }
+
+    t.test("nothing is put back or deleted through a link in place of a disk's Trash") {
+        let image = newFolder("image") + "/links.sparseimage", mount = newFolder("mount"), me = getuid()
+        shell("/usr/bin/hdiutil", "create", "-quiet", "-size", "50m", "-fs", "APFS", "-volname", "HeadroomTest", "-type", "SPARSE", image)
+        shell("/usr/bin/hdiutil", "attach", "-quiet", "-nobrowse", "-mountpoint", mount, image)
+        defer { shell("/usr/bin/hdiutil", "detach", "-quiet", "-force", mount) }
+        let files = FileManager.default, trash = SystemTrash()
+        try files.createDirectory(atPath: mount + "/Private", withIntermediateDirectories: true)
+        try "x".write(toFile: mount + "/Private/diary.txt", atomically: true, encoding: .utf8)
+        try files.createDirectory(atPath: mount + "/.Trashes/\(me)", withIntermediateDirectories: true)
+        t.expect(trash.holds(mount + "/.Trashes/\(me)/diary.txt"), "the disk's own Trash should count")
+        try files.removeItem(atPath: mount + "/.Trashes/\(me)")
+        try files.createSymbolicLink(atPath: mount + "/.Trashes/\(me)", withDestinationPath: mount + "/Private")
+        t.expect(!trash.holds(mount + "/.Trashes/\(me)/diary.txt"), "it leads to another folder")
     }
 
     t.section("The saved files")

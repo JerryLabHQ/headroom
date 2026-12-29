@@ -5,7 +5,7 @@ import Foundation
 public protocol Trash: Sendable {
     /// Moves the item and returns where it ended up.
     func accept(_ path: String) throws -> String
-    /// Whether `path` is something in this Trash. Nothing else is ever deleted.
+    /// Whether `path` is something in this Trash. Nothing else is ever put back or deleted.
     func holds(_ path: String) -> Bool
 }
 
@@ -15,14 +15,21 @@ public struct SystemTrash: Trash {
         var result: NSURL?
         try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: &result)
         guard let moved = result?.path else { throw CocoaError(.fileWriteUnknown) }
-        return moved
+        // Without links such as /var in it, because nothing is ever put back or deleted through one.
+        return SafetyPolicy.resolve((moved as NSString).deletingLastPathComponent) + "/" + (moved as NSString).lastPathComponent
     }
-    /// Your home folder's Trash, or your own Trash on another disk.
+    /// Your home folder's Trash, or your own Trash on another disk. The saved history says where things are, and it's
+    /// only a file, so this looks at the disk and takes nothing on trust.
     public func holds(_ path: String) -> Bool {
-        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
-        guard path.hasPrefix("/"), parts.count > 3, !parts.dropFirst().contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return false }
-        return (path as NSString).deletingLastPathComponent == NSHomeDirectory() + "/.Trash"
-            || parts.suffix(3).dropLast() == [".Trashes", "\(getuid())"]
+        let folder = (path as NSString).deletingLastPathComponent
+        guard SafetyPolicy.isPlain(path), SafetyPolicy.realPath(folder) == folder else { return false }
+        return folder == SafetyPolicy.resolve(NSHomeDirectory()) + "/.Trash" || folder == Self.disk(holding: folder).map { $0 + "/.Trashes/\(getuid())" }
+    }
+    /// Where the disk that holds `path` is connected.
+    private static func disk(holding path: String) -> String? {
+        var s = statfs()
+        guard statfs(path, &s) == 0 else { return nil }
+        return withUnsafeBytes(of: &s.f_mntonname) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
     }
 }
 

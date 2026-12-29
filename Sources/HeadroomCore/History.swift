@@ -56,10 +56,12 @@ extension Removed {
         if case .putBack(let only?) = action, only != id { return }
         look()
         guard problem == nil, case .trashed(let path) = status else { return }
+        if action == .look { return }
+        guard trash.holds(path) else { problem = "It isn't in the Trash, so it was left alone."; return }
         switch action {
         case .look: break
         case .putBack: putBack(from: path)
-        case .deleteForGood: delete(path, trash: trash, beforeDeleting: beforeDeleting)
+        case .deleteForGood: delete(path, beforeDeleting: beforeDeleting)
         }
     }
 
@@ -85,7 +87,11 @@ extension Removed {
 
     private mutating func putBack(from path: String) {
         guard !isPartlyDeleted else { problem = "Part of it has already been deleted, so it can't be put back."; return }
-        guard let original else { return }
+        // A clean never takes anything from these places, so nothing can belong there.
+        guard let original, SafetyPolicy.isPlain(original), SafetyPolicy(home: NSHomeDirectory()).protection(of: original) == nil else {
+            problem = "Headroom doesn't put things in a protected location. It's still in the Trash."
+            return
+        }
         guard FileIdentity.isGone(original) else {
             problem = "There's already something at its old location. It's still in the Trash."
             return
@@ -99,8 +105,7 @@ extension Removed {
         }
     }
 
-    private mutating func delete(_ path: String, trash: any Trash, beforeDeleting: (Self) -> Void) {
-        guard trash.holds(path) else { problem = "It isn't in the Trash, so it was left alone."; return }
+    private mutating func delete(_ path: String, beforeDeleting: (Self) -> Void) {
         if let now = FileIdentity.current(path), now.mode & S_IFMT == S_IFDIR {
             isPartlyDeleted = true
             beforeDeleting(self)

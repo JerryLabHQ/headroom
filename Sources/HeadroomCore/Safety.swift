@@ -103,12 +103,15 @@ public struct SafetyPolicy: Sendable {
         return nil
     }
 
+    /// An absolute path that names one place, with nothing in it like "..".
+    static func isPlain(_ path: String) -> Bool {
+        path.hasPrefix("/") && !path.contains("\0") && !path.split(separator: "/", omittingEmptySubsequences: false).dropFirst()
+            .contains { $0 == "." || $0 == ".." || $0.isEmpty }
+    }
+
     /// The full check, made immediately before an item is moved.
     public func check(_ path: String, expecting identity: FileIdentity) -> Verdict {
-        guard path.hasPrefix("/"), !path.contains("\0"),
-              !path.split(separator: "/", omittingEmptySubsequences: false).dropFirst()
-                .contains(where: { $0 == "." || $0 == ".." || $0.isEmpty })
-        else { return .refused("Its path isn't valid.") }
+        guard Self.isPlain(path) else { return .refused("Its path isn't valid.") }
 
         if let reason = protection(of: path) { return .refused(reason) }
 
