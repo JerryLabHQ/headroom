@@ -153,9 +153,10 @@ final class AppModel {
         isReviewing = true
     }
 
-    private var cleaner: Cleaner? {
+    private var cleaner: Cleaner? { cleaner(saving: true) }
+    private func cleaner(saving: Bool) -> Cleaner? {
         guard let result, let environment else { return nil }
-        return Cleaner(policy: result.policy, environment: environment, volumePath: root, history: history,
+        return Cleaner(policy: result.policy, environment: environment, volumePath: root, history: saving ? history : nil,
                        runningApps: { AppIndex.running() })
     }
     private var root: String {
@@ -270,7 +271,9 @@ final class AppModel {
         if action != .look { workingOn = ids.first }
         trashWork = Task {
             await previous?.value
-            let report = report.flatMap { ids.contains($0.id) ? $0 : nil }, cleaner = cleaner, history = history
+            let report = report.flatMap { ids.contains($0.id) ? $0 : nil }, history = history
+            // Once the history has been cleared, the last clean can still be undone but mustn't be saved again.
+            let cleaner = cleaner(saving: records.contains { $0.id == report?.id })
             // This session's last clean goes through its report, which knows more than what's saved.
             let saved = records.filter { ids.contains($0.id) && (cleaner == nil || $0.id != report?.id) }, root = root
             let (newReport, changed) = await Task.detached(priority: .userInitiated) {

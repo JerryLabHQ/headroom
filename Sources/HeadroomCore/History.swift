@@ -62,10 +62,15 @@ extension Removed {
             problem = "It isn't in the Trash, so it was left alone."
             return
         }
+        // Recognised once more now that the folder is held open.
+        guard let now = FileIdentity.current(path), recognises(path) == true else {
+            problem = "It changed just now, so it was left alone."
+            return
+        }
         switch action {
         case .look: break
         case .putBack: putBack(place.lastPathComponent, from: open)
-        case .deleteForGood: delete(place.lastPathComponent, in: open, beforeDeleting: beforeDeleting)
+        case .deleteForGood: delete(place.lastPathComponent, now, in: open, beforeDeleting: beforeDeleting)
         }
     }
 
@@ -123,21 +128,18 @@ extension Removed {
         }
     }
 
-    private mutating func delete(_ name: String, in trash: OpenFolder, beforeDeleting: (Self) -> Void) {
-        // Recognised once more now that the folder can't change, and by its number from here on.
-        let path = trash.path + "/" + name
-        guard let now = FileIdentity.current(path), recognises(path) == true else {
-            problem = "It changed just now, so it was left alone."
-            return
-        }
+    private mutating func delete(_ name: String, _ now: (identity: FileIdentity, mode: mode_t), in trash: OpenFolder, beforeDeleting: (Self) -> Void) {
+        let wasPartlyDeleted = isPartlyDeleted
         if now.mode & S_IFMT == S_IFDIR {
             isPartlyDeleted = true
             beforeDeleting(self)
         }
-        let error = cd_delete(trash.descriptor, name, now.identity.device, now.identity.inode)
-        if error == 0 { status = .deleted } else {
-            problem = "It couldn't be deleted completely. \(String(cString: strerror(error)))."
-        }
+        var deleted: Int64 = 0
+        let error = cd_delete(trash.descriptor, name, now.identity.device, now.identity.inode, &deleted)
+        if error == 0 { status = .deleted; return }
+        // If nothing went, it's still whole.
+        if deleted == 0 { isPartlyDeleted = wasPartlyDeleted }
+        problem = "It couldn't be deleted\(deleted == 0 ? "" : " completely"). \(String(cString: strerror(error)))."
     }
 }
 

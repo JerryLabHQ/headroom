@@ -175,9 +175,13 @@ int cd_move_back(int from, const char *name, int to, const char *new_name) {
     return renameatx_np(from, name, to, new_name, RENAME_EXCL | RENAME_NOFOLLOW_ANY) == 0 ? 0 : errno;
 }
 
-/// Deletes `name` in the open folder `parent`, and what's in it. `s` is what was found there.
-static int delete_tree(int parent, const char *name, const struct stat *s) {
-    if (!S_ISDIR(s->st_mode)) return unlinkat(parent, name, 0) == 0 ? 0 : errno;
+/// Deletes `name` in the open folder `parent`, and what's in it. `s` is what was found there. Adds to `deleted`.
+static int delete_tree(int parent, const char *name, const struct stat *s, int64_t *deleted) {
+    if (!S_ISDIR(s->st_mode)) {
+        if (unlinkat(parent, name, 0) != 0) return errno;
+        ++*deleted;
+        return 0;
+    }
 
     // Some tools, Go among them, make their folders read-only.
     if ((s->st_mode & S_IRWXU) != S_IRWXU) fchmodat(parent, name, (s->st_mode & 07777) | S_IRWXU, AT_SYMLINK_NOFOLLOW);
@@ -188,24 +192,26 @@ static int delete_tree(int parent, const char *name, const struct stat *s) {
     DIR *folder = error ? NULL : fdopendir(fd);
     if (!folder) { if (!error) error = errno; close(fd); return error; }
 
-    // Deleting while listing can make the listing skip things, so go round again until nothing is left.
-    for (int found = 1; found && !error; rewinddir(folder)) {
-        found = 0;
+    // Deleting while listing can make the listing skip things, so go round again for as long as that finds more.
+    for (int64_t before = -1; before != *deleted && !error; rewinddir(folder)) {
+        before = *deleted;
         for (struct dirent *entry; !error && (entry = readdir(folder));) {
             if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
-            found = 1;
             struct stat child;
             if (fstatat(fd, entry->d_name, &child, AT_SYMLINK_NOFOLLOW) != 0) error = errno == ENOENT ? 0 : errno;
             else if (child.st_dev != s->st_dev) error = EXDEV;  // Another disk is connected here.
-            else error = delete_tree(fd, entry->d_name, &child);
+            else error = delete_tree(fd, entry->d_name, &child, deleted);
         }
     }
     closedir(folder);
-    if (!error && unlinkat(parent, name, AT_REMOVEDIR) != 0) error = errno;
-    return error;
+    if (error) return error;
+    if (unlinkat(parent, name, AT_REMOVEDIR) != 0) return errno;
+    ++*deleted;
+    return 0;
 }
 
-int cd_delete(int folder, const char *name, int32_t device, uint64_t inode) {
+int cd_delete(int folder, const char *name, int32_t device, uint64_t inode, int64_t *deleted) {
+    *deleted = 0;
     // Each level keeps a folder open, and apps start out allowed only 256.
     struct rlimit files;
     if (getrlimit(RLIMIT_NOFILE, &files) == 0 && files.rlim_cur < 4096) {
@@ -215,5 +221,5 @@ int cd_delete(int folder, const char *name, int32_t device, uint64_t inode) {
     struct stat s;
     if (fstatat(folder, name, &s, AT_SYMLINK_NOFOLLOW) != 0) return errno;
     if (s.st_dev != device || s.st_ino != inode) return ESTALE;
-    return delete_tree(folder, name, &s);
+    return delete_tree(folder, name, &s, deleted);
 }

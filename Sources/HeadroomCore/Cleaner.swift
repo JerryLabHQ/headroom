@@ -52,6 +52,8 @@ public struct CleanOutcome: Identifiable, Sendable, Removed {
     var original: String? { item.path }
     func recognises(_ path: String) -> Bool? {
         guard let now = FileIdentity.current(path) else { return FileIdentity.isGone(path) ? false : nil }
+        // A disk gets a new number when it's reconnected, so go by its own identifier if it has one.
+        if let lasting, let now = LastingIdentity(path) { return now == lasting }
         return now.identity == identity
     }
 

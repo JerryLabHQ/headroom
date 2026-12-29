@@ -57,6 +57,7 @@ int cd_open_folder(const char *path);
 int cd_move_back(int from, const char *name, int to, const char *new_name);
 
 /// Deletes one thing in an open folder, and everything in it. Never follows a link or goes on to another disk, and
-/// fails with ESTALE if it isn't the file these numbers belong to.
-int cd_delete(int folder, const char *name, int32_t device, uint64_t inode);
+/// fails with ESTALE if it isn't the file these numbers belong to. `deleted` is how many files and folders went, which
+/// matters if it fails partway.
+int cd_delete(int folder, const char *name, int32_t device, uint64_t inode, int64_t *deleted);
 #endif

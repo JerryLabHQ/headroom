@@ -171,16 +171,21 @@ func historyTests() {
         for later in ["same session", "after a restart"] {
             let home = newSample(), result = home.scan(), trash = FolderTrash(folder: newFolder("trash")), history = CleanHistory(folder: newFolder("history"), trash: trash)
             let c = cleaner(result, home.environment, trash: trash, history: history)
-            let report = c.clean(result.items.filter { $0.path!.hasSuffix(".npm/_cacache") }, ledger: result.ledger)
-            let there = place(history.load().records[0].entries[0]), locked = there + "/content/a"
+            var report = c.clean(result.items.filter { $0.path!.hasSuffix(".npm/_cacache") }, ledger: result.ledger)
+            // The files are inside a folder that can't be removed from a locked one, so they always go before it fails.
+            let there = place(history.load().records[0].entries[0]), locked = there + "/content"
+            try FileManager.default.createDirectory(atPath: locked + "/deep", withIntermediateDirectories: true)
+            for name in ["a", "b"] { rename(locked + "/" + name, locked + "/deep/" + name) }
             t.expect(chflags(locked, UInt32(UF_IMMUTABLE)) == 0, "couldn't lock \(locked)")
             defer { chflags(locked, 0) }
             func attempt(_ action: TrashAction) -> CleanRecord {
-                later == "after a restart" ? history.apply(action, to: history.load().records[0])
-                    : CleanRecord(action == .deleteForGood ? c.emptyFromTrash(report) : c.putBack(c.emptyFromTrash(report)))!
+                if later == "after a restart" { return history.apply(action, to: history.load().records[0]) }
+                report = action == .deleteForGood ? c.emptyFromTrash(report) : c.putBack(report)
+                return CleanRecord(report)!
             }
             let failed = attempt(.deleteForGood)
             t.expect(failed.inTrash.count == 1 && failed.entries[0].isPartlyDeleted && failed.entries[0].problem != nil, "\(later): \(failed.entries[0])")
+            t.expect(!FileManager.default.fileExists(atPath: locked + "/deep/a"), "\(later): nothing was deleted, so this proves nothing")
             t.equal(history.load().records[0].entries[0].isPartlyDeleted, true, "\(later): saved")
             let refused = attempt(.putBack(only: nil))
             t.expect(refused.inTrash.count == 1 && !refused.entries[0].canBePutBack, "\(later): put back")
@@ -243,12 +248,26 @@ func historyTests() {
         // Another program puts a link in the folder's place after it was checked.
         try files.moveItem(atPath: place + "/trash", toPath: place + "/moved")
         try files.createSymbolicLink(atPath: place + "/trash", withDestinationPath: place + "/private")
-        t.equal(cd_delete(trash.descriptor, "old", old.device, old.inode + 1), ESTALE, "another item")
+        var deleted: Int64 = 0
+        t.equal(cd_delete(trash.descriptor, "old", old.device, old.inode + 1, &deleted), ESTALE, "another item")
         t.expect(files.fileExists(atPath: place + "/moved/old/file.txt"), "it deleted an item it wasn't asked for")
-        t.equal(cd_delete(trash.descriptor, "old", old.device, old.inode), 0)
+        t.equal(cd_delete(trash.descriptor, "old", old.device, old.inode, &deleted), 0)
+        t.equal(deleted, 3, "the folder, a file and a link")
         t.expect(!files.fileExists(atPath: place + "/moved/old"), "the checked item should be gone")
         t.expect(files.fileExists(atPath: place + "/private/old/file.txt"), "it followed a link")
         t.expect((try? OpenFolder.open(place + "/trash").get()) == nil, "it opened a folder through a link")
+    }
+
+    t.test("a folder that couldn't be deleted at all can still be put back") {
+        let c = cleaned(only: [".npm/_cacache"]), locked = place(c.record.entries[0])
+        // Locked in Finder, so nothing in it can be deleted.
+        func lock(_ on: Bool) { for path in FileManager.default.enumerator(atPath: locked)!.map({ locked + "/\($0)" }) + [locked] { chflags(path, on ? UInt32(UF_IMMUTABLE) : 0) } }
+        lock(true)
+        let failed = c.history.apply(.deleteForGood, to: c.record)
+        lock(false)
+        t.expect(failed.entries[0].problem != nil, "said nothing"); t.equal(failed.entries[0].canBePutBack, true, "can be put back")
+        t.equal(status(c.history.apply(.putBack(only: nil), to: c.history.load().records[0])), [.putBack])
+        t.equal(manifest(c.home.path), c.before, "files")
     }
 
     t.test("big, deep and read-only folders are deleted completely") {
@@ -261,7 +280,9 @@ func historyTests() {
         var limit = rlimit(); getrlimit(RLIMIT_NOFILE, &limit)
         var small = limit; small.rlim_cur = 256; setrlimit(RLIMIT_NOFILE, &small)  // what an app starts with
         defer { setrlimit(RLIMIT_NOFILE, &limit) }
-        t.equal(cd_delete(trash.descriptor, "old", old.device, old.inode), 0)
+        var deleted: Int64 = 0
+        t.equal(cd_delete(trash.descriptor, "old", old.device, old.inode, &deleted), 0)
+        t.equal(deleted, 3302, "files and folders")
         t.expect(!files.fileExists(atPath: place + "/old"), "something was left")
     }
 

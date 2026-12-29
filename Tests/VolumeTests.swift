@@ -38,6 +38,31 @@ func volumeTests() {
         print("          promised \(Format.bytes(report.expected)), freed \(Format.bytes(emptied.freed)); adding up folder sizes would have said \(Format.bytes(sum))")
     }
 
+    t.test("things in the Trash of a disk that's been reconnected can still be put back") {
+        // Reconnecting gives a disk a new number, so connect another one in between to be sure of it.
+        let folder = newFolder("image"), mount = newFolder("mount"), other = newFolder("other")
+        func attach(_ image: String, _ place: String) { shell("/usr/bin/hdiutil", "attach", "-quiet", "-nobrowse", "-mountpoint", place, folder + "/" + image) }
+        func detach(_ place: String) { shell("/usr/bin/hdiutil", "detach", "-quiet", "-force", place) }
+        for image in ["a.sparseimage", "b.sparseimage"] {
+            shell("/usr/bin/hdiutil", "create", "-quiet", "-size", "60m", "-fs", "APFS", "-volname", "HeadroomTest", "-type", "SPARSE", folder + "/" + image)
+        }
+        attach("a.sparseimage", mount)
+        defer { detach(mount); detach(other) }
+        let home = try SampleHome(at: mount + "/home")
+        home.file(".npm/_cacache/data", megabytes: 3)
+        let result = home.scan(), c = Cleaner(policy: result.policy, environment: home.environment, volumePath: mount, runningApps: { [] })
+        let report = c.clean(result.items.filter { $0.path!.hasSuffix("_cacache") }, ledger: result.ledger)
+        t.equal(report.inTrash.count, 1, "moved")
+        let before = FileIdentity.current(mount)!.identity.device
+        detach(mount)
+        t.equal(c.refresh(report).inTrash.count, 1, "while it's disconnected")
+        attach("b.sparseimage", other); attach("a.sparseimage", mount)
+        t.expect(FileIdentity.current(mount)!.identity.device != before, "the disk kept its number, so this proves nothing")
+        t.equal(c.refresh(report).inTrash.count, 1, "after reconnecting")
+        t.equal(c.putBack(report).outcomes.map(\.status), [.putBack])
+        t.expect(FileManager.default.fileExists(atPath: home.path + "/.npm/_cacache/data"), "it isn't back")
+    }
+
     t.test("read-only folders, like Go's, can still be deleted from the Trash") {
         let home = newSample(filled: false)
         home.file("go/pkg/mod/lib/a.go", megabytes: 1.5)
