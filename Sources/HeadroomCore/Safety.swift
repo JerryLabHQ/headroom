@@ -170,3 +170,25 @@ public struct SafetyPolicy: Sendable {
     }
     static func resolve(_ path: String) -> String { realPath(path) ?? path }
 }
+
+/// A folder that's held open, so what was checked and what's worked on are the same folder, even if another program
+/// puts something else in its place.
+public final class OpenFolder {
+    public let descriptor: Int32
+    /// Where it really is, whatever name it was opened by.
+    let path: String
+
+    private init(descriptor: Int32, path: String) { self.descriptor = descriptor; self.path = path }
+    deinit { close(descriptor) }
+
+    public static func open(_ path: String) -> Result<OpenFolder, POSIXError> {
+        let descriptor = cd_open_folder(path)
+        guard descriptor >= 0 else { return .failure(POSIXError(.init(rawValue: -descriptor) ?? .EIO)) }
+        var real = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(descriptor, F_GETPATH, &real) == 0 else { close(descriptor); return .failure(POSIXError(.EIO)) }
+        return .success(OpenFolder(descriptor: descriptor, path: String(cString: real)))
+    }
+
+    /// Whether it's at `path`, and not only reached by it.
+    func isReally(at path: String) -> Bool { SafetyPolicy.fold(self.path) == SafetyPolicy.fold(path) }
+}

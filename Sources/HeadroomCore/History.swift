@@ -57,11 +57,15 @@ extension Removed {
         look()
         guard problem == nil, case .trashed(let path) = status else { return }
         if action == .look { return }
-        guard trash.holds(path) else { problem = "It isn't in the Trash, so it was left alone."; return }
+        let place = path as NSString, folder = place.deletingLastPathComponent
+        guard case .success(let open) = OpenFolder.open(folder), open.isReally(at: folder), trash.holds(path) else {
+            problem = "It isn't in the Trash, so it was left alone."
+            return
+        }
         switch action {
         case .look: break
-        case .putBack: putBack(from: path)
-        case .deleteForGood: delete(path, beforeDeleting: beforeDeleting)
+        case .putBack: putBack(place.lastPathComponent, from: open)
+        case .deleteForGood: delete(place.lastPathComponent, in: open, beforeDeleting: beforeDeleting)
         }
     }
 
@@ -85,46 +89,55 @@ extension Removed {
         status = original.flatMap(recognises) == true ? .putBack : .deleted
     }
 
-    private mutating func putBack(from path: String) {
+    private mutating func putBack(_ name: String, from trash: OpenFolder) {
         guard !isPartlyDeleted else { problem = "Part of it has already been deleted, so it can't be put back."; return }
-        // A clean never takes anything from these places, so nothing can belong there.
-        guard let original, SafetyPolicy.isPlain(original), SafetyPolicy(home: NSHomeDirectory()).protection(of: original) == nil else {
-            problem = "Headroom doesn't put things in a protected location. It's still in the Trash."
+        guard let original, SafetyPolicy.isPlain(original) else {
+            problem = "Its old location isn't valid. It's still in the Trash."
             return
         }
         guard FileIdentity.isGone(original) else {
             problem = "There's already something at its old location. It's still in the Trash."
             return
         }
-        let place = original as NSString
-        switch cd_move_back(path, place.deletingLastPathComponent, place.lastPathComponent) {
-        case 0: status = .putBack
-        case ENOENT: problem = "The folder it came from is gone. It's still in the Trash."
-        case ELOOP: problem = "The folder it came from now points somewhere else. It's still in the Trash."
-        case let error: problem = "It's still in the Trash. \(String(cString: strerror(error)))."
+        let place = original as NSString, folder: OpenFolder
+        switch OpenFolder.open(place.deletingLastPathComponent) {
+        case .success(let open): folder = open
+        case .failure(let error): problem = Self.explain(error.code.rawValue); return
+        }
+        // A clean never takes anything from a protected location, so nothing can belong there. A path can also name a
+        // folder in disguise, such as by its number, so this goes by where the folder really is.
+        guard folder.isReally(at: place.deletingLastPathComponent),
+              SafetyPolicy(home: NSHomeDirectory()).protection(of: original) == nil else {
+            problem = "Headroom doesn't put things in a protected location. It's still in the Trash."
+            return
+        }
+        let error = cd_move_back(trash.descriptor, name, folder.descriptor, place.lastPathComponent)
+        if error == 0 { status = .putBack } else { problem = Self.explain(error) }
+    }
+
+    private static func explain(_ error: Int32) -> String {
+        switch error {
+        case ENOENT: "The folder it came from is gone. It's still in the Trash."
+        case ELOOP: "The folder it came from now points somewhere else. It's still in the Trash."
+        default: "It's still in the Trash. \(String(cString: strerror(error)))."
         }
     }
 
-    private mutating func delete(_ path: String, beforeDeleting: (Self) -> Void) {
-        if let now = FileIdentity.current(path), now.mode & S_IFMT == S_IFDIR {
+    private mutating func delete(_ name: String, in trash: OpenFolder, beforeDeleting: (Self) -> Void) {
+        // Recognised once more now that the folder can't change, and by its number from here on.
+        let path = trash.path + "/" + name
+        guard let now = FileIdentity.current(path), recognises(path) == true else {
+            problem = "It changed just now, so it was left alone."
+            return
+        }
+        if now.mode & S_IFMT == S_IFDIR {
             isPartlyDeleted = true
             beforeDeleting(self)
         }
-        do {
-            do { try FileManager.default.removeItem(atPath: path) } catch {
-                // Some tools, Go among them, make their folders read-only.
-                Self.makeWritable(path)
-                try FileManager.default.removeItem(atPath: path)
-            }
-            status = .deleted
-        } catch { problem = "It couldn't be deleted completely. \(error.localizedDescription)" }
-    }
-
-    /// Adds write permission to folders inside `path`, without following links out of it.
-    private static func makeWritable(_ path: String) {
-        guard let now = FileIdentity.current(path), now.mode & S_IFMT == S_IFDIR else { return }
-        chmod(path, now.mode | S_IRWXU)
-        for name in (try? FileManager.default.contentsOfDirectory(atPath: path)) ?? [] { makeWritable(path + "/" + name) }
+        let error = cd_delete(trash.descriptor, name, now.identity.device, now.identity.inode)
+        if error == 0 { status = .deleted } else {
+            problem = "It couldn't be deleted completely. \(String(cString: strerror(error)))."
+        }
     }
 }
 

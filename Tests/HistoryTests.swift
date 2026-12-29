@@ -1,3 +1,4 @@
+import CDisk
 import Foundation
 import HeadroomCore
 
@@ -219,12 +220,49 @@ func historyTests() {
 
     t.test("an edited history can't put something in a protected location") {
         let agent = NSHomeDirectory() + "/.ssh/headroom-test-\(getpid())", c = cleaned(only: [".npm/_cacache"])
-        for target in [agent, "/Library/headroom-test", c.home.path + "/Documents/../headroom-test", "relative/headroom-test"] {
+        // The same folder by its number, which no list of names can recognise.
+        var folder = stat(); stat(c.home.path + "/Documents", &folder)
+        let numbered = "/.vol/\(folder.st_dev)/\(folder.st_ino)/headroom-test"
+        t.expect(FileManager.default.fileExists(atPath: (numbered as NSString).deletingLastPathComponent), "folders can't be found by number here")
+        for target in [agent, "/Library/headroom-test", c.home.path + "/Documents/../headroom-test", "relative/headroom-test", numbered] {
             let after = CleanHistory(folder: newFolder("other"), trash: c.trash).apply(.putBack(only: nil), to: try edit(c, original: target))
             t.expect(after.inTrash.count == 1 && after.entries[0].problem != nil, "\(target): \(after.entries[0].status)")
             t.expect(!FileManager.default.fileExists(atPath: target), "\(target) was made")
             try c.history.save(c.record)
         }
+    }
+
+    t.test("deleting keeps to the folder that was checked, and to the item it was asked for") {
+        let place = newFolder("pinned"), files = FileManager.default
+        for folder in ["trash/old", "private/old"] {
+            try files.createDirectory(atPath: place + "/" + folder, withIntermediateDirectories: true)
+            try "x".write(toFile: place + "/" + folder + "/file.txt", atomically: true, encoding: .utf8)
+        }
+        try files.createSymbolicLink(atPath: place + "/trash/old/link", withDestinationPath: place + "/private")
+        let trash = try OpenFolder.open(place + "/trash").get(), old = FileIdentity.current(place + "/trash/old")!.identity
+        // Another program puts a link in the folder's place after it was checked.
+        try files.moveItem(atPath: place + "/trash", toPath: place + "/moved")
+        try files.createSymbolicLink(atPath: place + "/trash", withDestinationPath: place + "/private")
+        t.equal(cd_delete(trash.descriptor, "old", old.device, old.inode + 1), ESTALE, "another item")
+        t.expect(files.fileExists(atPath: place + "/moved/old/file.txt"), "it deleted an item it wasn't asked for")
+        t.equal(cd_delete(trash.descriptor, "old", old.device, old.inode), 0)
+        t.expect(!files.fileExists(atPath: place + "/moved/old"), "the checked item should be gone")
+        t.expect(files.fileExists(atPath: place + "/private/old/file.txt"), "it followed a link")
+        t.expect((try? OpenFolder.open(place + "/trash").get()) == nil, "it opened a folder through a link")
+    }
+
+    t.test("big, deep and read-only folders are deleted completely") {
+        let place = newFolder("deep"), trash = try OpenFolder.open(place).get(), files = FileManager.default
+        try files.createDirectory(atPath: place + "/old/" + Array(repeating: "d", count: 300).joined(separator: "/"), withIntermediateDirectories: true)
+        try files.createDirectory(atPath: place + "/old/many", withIntermediateDirectories: true)
+        for i in 0..<3000 { files.createFile(atPath: place + "/old/many/a-file-with-a-longer-name-\(i)", contents: nil) }
+        chmod(place + "/old/many", 0o555); chmod(place + "/old/d/d", 0o000)
+        let old = FileIdentity.current(place + "/old")!.identity
+        var limit = rlimit(); getrlimit(RLIMIT_NOFILE, &limit)
+        var small = limit; small.rlim_cur = 256; setrlimit(RLIMIT_NOFILE, &small)  // what an app starts with
+        defer { setrlimit(RLIMIT_NOFILE, &limit) }
+        t.equal(cd_delete(trash.descriptor, "old", old.device, old.inode), 0)
+        t.expect(!files.fileExists(atPath: place + "/old"), "something was left")
     }
 
     t.test("only real Trash folders count as the Trash") {

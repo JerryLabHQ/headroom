@@ -49,6 +49,14 @@ int cd_spawn(const char *path, char *const argv[], char *const envp[], int out_f
 /// The process whose privacy permissions apply to `pid`, or -1.
 int32_t cd_responsible_pid(int32_t pid);
 
-/// Moves `from` to `parent`/`name`. Fails instead of following a link anywhere on either side, or replacing anything.
-int cd_move_back(const char *from, const char *parent, const char *name);
+/// Opens a folder to work inside, whatever happens to its path afterwards. Fails if there's a link anywhere in `path`.
+/// Returns a descriptor, or an errno below zero.
+int cd_open_folder(const char *path);
+
+/// Moves `name` from one open folder to another. Fails instead of replacing anything.
+int cd_move_back(int from, const char *name, int to, const char *new_name);
+
+/// Deletes one thing in an open folder, and everything in it. Never follows a link or goes on to another disk, and
+/// fails with ESTALE if it isn't the file these numbers belong to.
+int cd_delete(int folder, const char *name, int32_t device, uint64_t inode);
 #endif

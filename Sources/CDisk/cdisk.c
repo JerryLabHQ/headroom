@@ -1,4 +1,5 @@
 #include "cdisk.h"
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -164,10 +165,55 @@ int32_t cd_responsible_pid(int32_t pid) {
     return responsible ? responsible(pid) : -1;
 }
 
-int cd_move_back(const char *from, const char *parent, const char *name) {
-    int fd = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY);
+int cd_open_folder(const char *path) {
+    // To search, not to read: macOS lets an app look up a name in the Trash, but not list it.
+    int fd = open(path, O_SEARCH | O_CLOEXEC | O_NOFOLLOW_ANY);
+    return fd < 0 ? -errno : fd;
+}
+
+int cd_move_back(int from, const char *name, int to, const char *new_name) {
+    return renameatx_np(from, name, to, new_name, RENAME_EXCL | RENAME_NOFOLLOW_ANY) == 0 ? 0 : errno;
+}
+
+/// Deletes `name` in the open folder `parent`, and what's in it. `s` is what was found there.
+static int delete_tree(int parent, const char *name, const struct stat *s) {
+    if (!S_ISDIR(s->st_mode)) return unlinkat(parent, name, 0) == 0 ? 0 : errno;
+
+    // Some tools, Go among them, make their folders read-only.
+    if ((s->st_mode & S_IRWXU) != S_IRWXU) fchmodat(parent, name, (s->st_mode & 07777) | S_IRWXU, AT_SYMLINK_NOFOLLOW);
+    int fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return errno;
-    int error = renameatx_np(AT_FDCWD, from, fd, name, RENAME_EXCL | RENAME_NOFOLLOW_ANY) == 0 ? 0 : errno;
-    close(fd);
+    struct stat now;
+    int error = fstat(fd, &now) != 0 ? errno : now.st_ino != s->st_ino || now.st_dev != s->st_dev ? ESTALE : 0;
+    DIR *folder = error ? NULL : fdopendir(fd);
+    if (!folder) { if (!error) error = errno; close(fd); return error; }
+
+    // Deleting while listing can make the listing skip things, so go round again until nothing is left.
+    for (int found = 1; found && !error; rewinddir(folder)) {
+        found = 0;
+        for (struct dirent *entry; !error && (entry = readdir(folder));) {
+            if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+            found = 1;
+            struct stat child;
+            if (fstatat(fd, entry->d_name, &child, AT_SYMLINK_NOFOLLOW) != 0) error = errno == ENOENT ? 0 : errno;
+            else if (child.st_dev != s->st_dev) error = EXDEV;  // Another disk is connected here.
+            else error = delete_tree(fd, entry->d_name, &child);
+        }
+    }
+    closedir(folder);
+    if (!error && unlinkat(parent, name, AT_REMOVEDIR) != 0) error = errno;
     return error;
+}
+
+int cd_delete(int folder, const char *name, int32_t device, uint64_t inode) {
+    // Each level keeps a folder open, and apps start out allowed only 256.
+    struct rlimit files;
+    if (getrlimit(RLIMIT_NOFILE, &files) == 0 && files.rlim_cur < 4096) {
+        files.rlim_cur = files.rlim_max < 4096 ? files.rlim_max : 4096;
+        setrlimit(RLIMIT_NOFILE, &files);
+    }
+    struct stat s;
+    if (fstatat(folder, name, &s, AT_SYMLINK_NOFOLLOW) != 0) return errno;
+    if (s.st_dev != device || s.st_ino != inode) return ESTALE;
+    return delete_tree(folder, name, &s);
 }
