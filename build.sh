@@ -12,8 +12,15 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$binary" "$app/Contents/MacOS/Headroom"
 cp Resources/Info.plist "$app/Contents/Info.plist"
 cp Resources/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+if [[ -n "${HEADROOM_DRIVER:-}" ]]; then
+  # The scripted test copy gets its own name, so permissions given to one don't affect the other.
+  app="dist/Headroom Test.app"; rm -rf "$app"; mv dist/Headroom.app "$app"
+  plutil -replace CFBundleIdentifier -string local.headroom.test "$app/Contents/Info.plist"
+  plutil -replace CFBundleName -string "Headroom Test" "$app/Contents/Info.plist"
+  plutil -replace CFBundleDisplayName -string "Headroom Test" "$app/Contents/Info.plist"
+fi
 # Signed for this Mac only. There's no developer certificate involved.
-codesign --force --sign - --options runtime --identifier local.headroom.app "$app"
+codesign --force --sign - --options runtime "$app"
 
 echo "Built $PWD/$app"
 if [[ "${1:-}" == "--open" ]]; then open "$app"; fi

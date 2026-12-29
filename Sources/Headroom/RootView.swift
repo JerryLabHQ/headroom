@@ -34,7 +34,7 @@ import SwiftUI
             case .overview: OverviewView()
             case .folders: FoldersView()
             case .unseen: UnseenView()
-            case .category(let category): CategoryView(category: category).id(category)
+            case .category(let category): CategoryView(category: category)
             }
         }
     }

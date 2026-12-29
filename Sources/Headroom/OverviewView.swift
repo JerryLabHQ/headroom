@@ -30,10 +30,17 @@ import SwiftUI
         return "\(model.scopeTitle), \(r.fileCount.formatted()) files in \(Format.count(Int(r.duration.rounded(.up)), "second"))" + (r.wasStopped ? ", stopped early" : "")
     }
 
+    /// Names the folders that were really missed, since macOS can allow some and not others.
+    private func keptOut(_ result: ScanResult) -> String {
+        let missed = ["Desktop", "Documents", "Downloads"].filter { name in result.unseen.contains { $0.place == name } }
+        let examples = (missed + ["the Trash", "other apps' private data"]).formatted(.list(type: .and))
+        return "macOS keeps apps out of some places until you allow it, such as \(examples)."
+    }
+
     @ViewBuilder private func unscanned(_ result: ScanResult) -> some View {
         if let hidden = result.areas.first(where: { $0.area == .notScanned })?.bytes, hidden > result.volume.used / 20, !model.hasFullDiskAccess {
             Note(symbol: "eye.slash", title: "\(Format.bytes(hidden)) hasn't been scanned",
-                 text: "macOS keeps apps out of some folders, such as Documents, Downloads and the Trash, until you allow it.") {
+                 text: "\(keptOut(result))") {
                 Button("See What's Missing") { model.page = .unseen }.probe("see-missing")
             }
         }

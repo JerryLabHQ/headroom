@@ -5,7 +5,7 @@ import SwiftUI
 @MainActor struct CategoryView: View {
     private let model = AppModel.shared
     let category: HeadroomCore.Category
-    @State private var sort = [KeyPathComparator(\CleanItem.frees, order: .reverse)]
+    @State private var sort = [KeyPathComparator(\CleanItem.shownSize, order: .reverse)]
     @State private var search = ""
 
     private var items: [CleanItem] {
@@ -45,7 +45,12 @@ import SwiftUI
         .navigationTitle(category.title)
         .navigationSubtitle(Format.count(model.itemsByCategory[category]?.count ?? 0, "item"))
         .searchable(text: $search, prompt: "Name, project or app")
-        .onAppear { if model.item(model.highlighted)?.category != category { model.highlighted = items.first?.id } }
+        .onAppear(perform: highlightFirst)
+        .onChange(of: category) { search = ""; highlightFirst() }
+    }
+
+    private func highlightFirst() {
+        if model.item(model.highlighted)?.category != category { model.highlighted = items.first?.id }
     }
 
     private func table(_ items: [CleanItem]) -> some View {
@@ -74,7 +79,7 @@ import SwiftUI
             .width(92)
             TableColumn("If you delete it", value: \.consequence.rawValue) { item in ConsequenceLabel(consequence: item.consequence) }
                 .width(150)
-            TableColumn("Frees", value: \.frees) { item in
+            TableColumn("Frees", value: \.shownSize) { item in
                 FreesLabel(item: item).frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 6)
             }
             .width(90)
@@ -105,6 +110,15 @@ struct FreesLabel: View {
     let item: CleanItem
     private var shared: String { Format.bytes(item.onDisk - item.frees) }
     var body: some View {
+        if case .notOffered = item.removal {
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(Format.bytes(item.onDisk)).foregroundStyle(.secondary)
+                Text("size only").font(.caption).foregroundStyle(.tertiary)
+            }
+            .monospacedDigit().lineLimit(1).help("This is how much it takes up. Headroom won't delete it.")
+        } else { offered }
+    }
+    private var offered: some View {
         VStack(alignment: .trailing, spacing: 1) {
             Text(Format.bytes(item.frees))
             if item.sharesStorage { Text("\(shared) shared").font(.caption).foregroundStyle(.secondary) }
@@ -129,6 +143,7 @@ struct FreesLabel: View {
 }
 
 extension CleanItem {
+    var shownSize: Int64 { if case .notOffered = removal { onDisk } else { frees } }
     var lastUsedSort: Date { lastUsed.date ?? .distantPast }
     var lastUsedText: String {
         guard let date = lastUsed.date else { return "Not recorded" }

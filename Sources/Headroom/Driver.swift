@@ -42,7 +42,7 @@ final class Driver {
             case "click": await click(argument)
             case "clickat": let n = argument.split(separator: " ").compactMap { Double($0) }; if let w = main { await click(at: NSPoint(x: n[0], y: n[1]), in: w); log("clickat \(argument) page \(String(describing: model.page))") }
             case "press": press(argument)
-            case "settings": NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+            case "settings": if let menu = NSApp.mainMenu?.items.first?.submenu, let i = menu.items.firstIndex(where: { $0.title.hasPrefix("Settings") }) { menu.performActionForItem(at: i) }
             case "shot": try? await Task.sleep(for: .milliseconds(700)); shoot(argument)
             case "report":
                 if let r = model.report {
@@ -53,6 +53,16 @@ final class Driver {
                 log("state: \(model.phase) selected \(model.selection.count) frees \(model.selectedTotal) items \(model.itemsByCategory.values.reduce(0) { $0 + $1.count }) duration \(model.result?.duration ?? 0) fda \(model.hasFullDiskAccess)")
             case "top":
                 for i in (model.result?.items ?? []).filter({ $0.path != nil }).sorted(by: { $0.onDisk > $1.onDisk }).prefix(Int(argument) ?? 10) { log("top\t\(i.onDisk)\t\(i.frees)\t\(i.path!)") }
+            case "du":
+                // Runs du itself, with the access this copy was given, because the shell driving it may have less.
+                for i in (model.result?.items ?? []).filter({ $0.path != nil }).sorted(by: { $0.onDisk > $1.onDisk }).prefix(Int(argument) ?? 10) {
+                    let du = Process(), out = Pipe()
+                    du.executableURL = URL(fileURLWithPath: "/usr/bin/du"); du.arguments = ["-skxP", i.path!]
+                    du.standardOutput = out; du.standardError = FileHandle.nullDevice
+                    try? du.run()
+                    let text = await Task.detached { String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self) }.value
+                    log("du\t\(i.onDisk)\t\((Int64(text.split(separator: "\t").first ?? "") ?? -1) * 1024)\t\(i.frees)\t\(i.category.rawValue)\t\(i.path!)")
+                }
             case "quit": NSApp.terminate(nil)
             default: log("unknown step \(line)")
             }

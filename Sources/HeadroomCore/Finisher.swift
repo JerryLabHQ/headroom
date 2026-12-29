@@ -571,7 +571,7 @@ final class Finisher {
             guard folder.total - claimed >= options.unidentifiedBytes else { return nil }
 
             let shares = range(folder), size = onDisk(folder, shares)
-            var item = CleanItem(id: path, category: .unidentified, name: Format.path(path, home: home), path: path, what: "", owner: .unknown,
+            var item = CleanItem(id: path, category: .unidentified, name: (path as NSString).lastPathComponent, path: path, what: "", owner: .unknown,
                                  lastUsed: LastUsed(Self.date(folder.newestAnything), .written), consequence: .unknown,
                                  consequenceDetail: "It could hold settings, history or work that exists nowhere else.",
                                  onDisk: size, frees: folder.exclusive + ledger.released([shares]),

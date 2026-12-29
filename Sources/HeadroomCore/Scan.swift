@@ -406,6 +406,12 @@ public final class Scan: @unchecked Sendable {
                     found.unseen.append(Unseen(place: "Data of sandboxed apps", path: path, reason: .needsFullDiskAccess,
                                                detail: "Caches and files that App Store apps and Docker keep in their own containers."))
                     continue
+                } else if e.name == "Music" || e.name == "TV", home == env.home, !env.hasFullDiskAccess,
+                          path == home + "/Music/Music" || path == home + "/Movies/TV" {
+                    // Opening these can make macOS ask about Apple Music, which would hold up the scan for no gain.
+                    found.unseen.append(Unseen(place: "\(e.name) library", path: path, reason: .needsFullDiskAccess,
+                                               detail: "Measured with Full Disk Access, never offered."))
+                    continue
                 } else if gated.contains(path) {
                     next.zone = e.name == "Downloads" ? .downloads : .personal
                     found.gates.append(next)
