@@ -20,6 +20,22 @@ Needs macOS 26 on Apple silicon and Apple's Command Line Tools (`xcode-select --
 
 That makes `dist/Headroom.app`. Add `--open` to launch it too. You can move it to Applications.
 
+### On another Mac
+
+Build it there too. A copied `Headroom.app` is blocked, because it isn't signed by a registered developer.
+
+To move the project without putting it online, pack it into one file:
+
+```bash
+mkdir -p dist && git bundle create dist/headroom.bundle HEAD "$(git branch --show-current)"
+```
+
+Copy that file to the other Mac's Downloads folder, for example with AirDrop, then run this there:
+
+```bash
+git clone ~/Downloads/headroom.bundle ~/dev/headroom && ~/dev/headroom/build.sh --open
+```
+
 ## Permissions
 
 The app works without any. On the first scan macOS may ask about Desktop, Documents and Downloads; the scan carries on without them if you don't answer, and the **Not scanned** page lists what it missed.
