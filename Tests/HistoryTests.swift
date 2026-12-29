@@ -1,0 +1,263 @@
+import Foundation
+import HeadroomCore
+
+/// Every test reads the history through a new `CleanHistory`, as the app does after being quit and opened again.
+func historyTests() {
+    /// A sample home where everything suggested has been cleaned, and the app has been quit since.
+    func cleaned(only suffixes: [String]? = nil) -> (home: SampleHome, before: [String: String], trash: FolderTrash, history: CleanHistory, record: CleanRecord) {
+        let home = newSample(), result = home.scan(), before = manifest(home.path)
+        let trash = FolderTrash(folder: newFolder("trash")), history = CleanHistory(folder: newFolder("history") + "/saved", trash: trash)
+        let items = result.items.filter { item in suffixes.map { $0.contains { item.path!.hasSuffix($0) } } ?? item.suggested }
+        _ = cleaner(result, home.environment, trash: trash, history: history).clean(items, ledger: result.ledger)
+        return (home, before, trash, history, history.load().records[0])
+    }
+    func place(_ entry: CleanRecord.Entry) -> String { if case .trashed(let path) = entry.status { path } else { "" } }
+    func status(_ record: CleanRecord) -> [CleanOutcome.Status] { record.entries.map(\.status) }
+
+    t.section("Past cleans are remembered")
+
+    t.test("a saved clean says what went, when, and how much space it was") {
+        let home = newSample(), result = home.scan(), history = CleanHistory(folder: newFolder("history") + "/saved")
+        let items = result.items.filter(\.suggested)
+        let report = cleaner(result, home.environment, trash: FolderTrash(folder: newFolder("trash")), history: history).clean(items, ledger: result.ledger)
+        t.equal(report.historyProblem, nil)
+        let saved = history.load()
+        t.equal(saved.records.count, 1, "cleans"); t.equal(saved.unreadable, 0, "unreadable")
+        guard let record = saved.records.first else { return }
+        t.equal(record, CleanRecord(report), "what was saved")
+        t.equal(Set(record.entries.map(\.path)), Set(report.inTrash.map(\.item.path)), "items")
+        t.equal(record.expected, report.expected, "space")
+        t.expect(abs(record.date.timeIntervalSinceNow) < 60, "dated \(record.date)")
+        // Two of the sample's folders are copies that share 6 MB, which only comes back when both go.
+        t.expect(record.expected > record.entries.reduce(0) { $0 + $1.frees } + 5_000_000, "storage shared by copies wasn't counted")
+        t.equal(record.space(record.entries), record.expected, "all of it")
+        t.equal(record.isAtLeast(record.entries), false, "the total is known")
+        t.equal(record.isAtLeast(Array(record.entries.dropFirst())), true, "part of it can be more than its items' own figures")
+    }
+
+    t.test("only you can read the saved list") {
+        let c = cleaned(only: [".npm/_cacache"])
+        let mode = (try FileManager.default.attributesOfItem(atPath: c.history.folder)[.posixPermissions] as? Int) ?? 0
+        t.equal(mode, 0o700, "permissions")
+    }
+
+    t.test("a clean that removed nothing isn't listed") {
+        let home = newSample(), result = home.scan(), history = CleanHistory(folder: newFolder("history"))
+        let item = result.items.first { $0.path!.hasSuffix(".npm/_cacache") }!
+        rename(item.path!, item.path! + "-moved")
+        _ = cleaner(result, home.environment, trash: FolderTrash(folder: newFolder("trash")), history: history).clean([item], ledger: result.ledger)
+        t.equal(history.load().records.count, 0)
+    }
+
+    t.test("a clean that's cut short is already in the history") {
+        let home = newSample(), result = home.scan(), history = CleanHistory(folder: newFolder("history"))
+        var seen: [Int] = []
+        let items = result.items.filter(\.suggested)
+        _ = cleaner(result, home.environment, trash: FolderTrash(folder: newFolder("trash")), history: history).clean(items, ledger: result.ledger) { _ in
+            seen.append(history.load().records.first?.entries.count ?? 0)
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        t.equal(seen, Array(1...items.count), "items saved after each one was moved")
+    }
+
+    t.test("cleaning still works when the history can't be saved, and says so") {
+        let home = newSample(), result = home.scan(), blocked = newFolder("history") + "/in-the-way"
+        try "a file".write(toFile: blocked, atomically: true, encoding: .utf8)
+        let c = cleaner(result, home.environment, trash: FolderTrash(folder: newFolder("trash")), history: CleanHistory(folder: blocked + "/saved"))
+        let report = c.clean(result.items.filter(\.suggested), ledger: result.ledger)
+        t.expect(report.historyProblem != nil, "said nothing")
+        t.expect(!report.inTrash.isEmpty && report.problems.isEmpty, "the clean didn't finish")
+        t.expect(c.putBack(report).inTrash.isEmpty, "couldn't put back")
+    }
+
+    t.test("things deleted by their own tool are listed as deleted") {
+        let home = newSample(filled: false), folder = newFolder("docker"), history = CleanHistory(folder: newFolder("history"))
+        let script = """
+        #!/bin/sh
+        case "$*" in "system df"*) echo '{"Images":[],"Volumes":[{"Name":"shop_pgdata","Size":"2GB","Links":"0"}],"BuildCache":[],"Containers":[]}' ;; esac
+        """
+        try script.write(toFile: folder + "/docker", atomically: true, encoding: .utf8); chmod(folder + "/docker", 0o755)
+        let result = home.scan { $0.docker = DockerTool(unchecked: folder + "/docker") }
+        var environment = home.environment; environment.docker = DockerTool(unchecked: folder + "/docker")
+        _ = cleaner(result, environment, trash: TripwireTrash(), history: history).clean(result.items.filter { $0.category == .docker }, ledger: result.ledger)
+        let entries = history.load().records.first?.entries ?? []
+        t.equal(entries.map(\.status), [.deleted]); t.equal(entries.first?.path, nil); t.equal(entries.first?.category, .docker)
+    }
+
+    t.section("Putting back after a restart")
+
+    t.test("everything goes back exactly as it was") {
+        let c = cleaned()
+        t.expect(manifest(c.home.path) != c.before, "nothing was moved")
+        let after = c.history.apply(.putBack(only: nil), to: c.record)
+        t.expect(status(after).allSatisfy { $0 == .putBack }, "\(after.entries.compactMap(\.problem))")
+        t.equal(manifest(c.home.path), c.before, "after putting back")
+        t.equal(c.history.load().records.first, after, "the change was saved")
+    }
+
+    t.test("one item can go back on its own") {
+        let c = cleaned(), one = c.record.entries[0]
+        let after = c.history.apply(.putBack(only: one.id), to: c.record)
+        t.equal(after.restored.map(\.id), [one.id], "put back")
+        t.equal(after.inTrash.count, c.record.entries.count - 1, "left in the Trash")
+        t.expect(FileManager.default.fileExists(atPath: one.path!), "it isn't back")
+        for other in after.inTrash { t.expect(!FileManager.default.fileExists(atPath: other.path!), "\(other.name) went back too") }
+    }
+
+    t.test("putting back never overwrites something new, and can be tried again") {
+        let c = cleaned(only: [".npm/_cacache"]), path = c.record.entries[0].path!
+        c.home.file(".npm/_cacache/new.txt", text: "new")
+        let refused = c.history.apply(.putBack(only: nil), to: c.record)
+        t.expect(refused.entries[0].problem != nil && refused.entries[0].isInTrash, "should have refused")
+        t.equal(manifest(path).keys.sorted(), ["", "/new.txt"], "the new folder")
+        rename(path, path + "-new")
+        t.equal(status(c.history.apply(.putBack(only: nil), to: refused)), [.putBack], "second try")
+    }
+
+    t.test("something else with the same name in the Trash is never put back or deleted") {
+        for action in [TrashAction.putBack(only: nil), .deleteForGood, .look] {
+            let c = cleaned(only: [".npm/_cacache"]), there = place(c.record.entries[0])
+            try FileManager.default.removeItem(atPath: there)  // the Trash was emptied, and then used again
+            try FileManager.default.createDirectory(atPath: there, withIntermediateDirectories: true)
+            try "someone else's".write(toFile: there + "/other.txt", atomically: true, encoding: .utf8)
+            t.equal(status(c.history.apply(action, to: c.record)), [.deleted], "\(action)")
+            t.expect(FileManager.default.fileExists(atPath: there + "/other.txt"), "\(action) touched it")
+            t.expect(!FileManager.default.fileExists(atPath: c.record.entries[0].path!), "\(action) put it back")
+        }
+    }
+
+    t.test("notices when the Trash was emptied, or things were put back, from Finder") {
+        let c = cleaned(only: [".npm/_cacache", "shop-website/node_modules"])
+        t.equal(c.record.entries.count, 2)
+        try FileManager.default.removeItem(atPath: place(c.record.entries[0]))
+        rename(place(c.record.entries[1]), c.record.entries[1].path!)
+        t.equal(status(c.history.apply(.look, to: c.record)), [.deleted, .putBack])
+    }
+
+    t.test("things on a disk that isn't connected wait until it is") {
+        let image = newFolder("image") + "/other.sparseimage", mount = newFolder("mount"), saved = newFolder("history")
+        func attach() { shell("/usr/bin/hdiutil", "attach", "-quiet", "-nobrowse", "-mountpoint", mount, image) }
+        func detach() { shell("/usr/bin/hdiutil", "detach", "-quiet", "-force", mount) }
+        shell("/usr/bin/hdiutil", "create", "-quiet", "-size", "100m", "-fs", "APFS", "-volname", "HeadroomTest", "-type", "SPARSE", image)
+        attach()
+        let home = try SampleHome(at: mount + "/home")
+        home.file(".npm/_cacache/data", megabytes: 5)
+        let before = manifest(home.path), result = home.scan(), history = CleanHistory(folder: saved)
+        let c = Cleaner(policy: result.policy, environment: home.environment, volumePath: mount, history: history, runningApps: { [] })
+        t.equal(c.clean(result.items.filter(\.suggested), ledger: result.ledger).inTrash.count, 1, "moved")
+        detach()
+        for action in [TrashAction.look, .putBack(only: nil), .deleteForGood] {
+            let away = history.apply(action, to: history.load().records[0])
+            t.expect(away.inTrash.count == 1 && away.entries[0].problem != nil, "\(action) while it's away: \(status(away))")
+        }
+        attach(); defer { detach() }
+        t.equal(status(history.apply(.putBack(only: nil), to: history.load().records[0])), [.putBack], "once it's back")
+        t.equal(manifest(home.path), before, "after putting back")
+    }
+
+    t.section("Deleting for good after a restart")
+
+    t.test("deletes that clean's things and nothing else in the Trash") {
+        let c = cleaned()
+        try "someone else's".write(toFile: c.trash.folder + "/already-here.txt", atomically: true, encoding: .utf8)
+        let after = c.history.apply(.deleteForGood, to: c.record)
+        t.expect(status(after).allSatisfy { $0 == .deleted }, "\(after.entries.compactMap(\.problem))")
+        t.equal(try FileManager.default.contentsOfDirectory(atPath: c.trash.folder), ["already-here.txt"], "left in the Trash")
+        t.equal(c.history.load().records.first?.deleted.count, after.entries.count, "saved as deleted")
+    }
+
+    t.test("a folder that's only partly deleted can't be put back as if it were whole") {
+        for later in ["same session", "after a restart"] {
+            let home = newSample(), result = home.scan(), trash = FolderTrash(folder: newFolder("trash")), history = CleanHistory(folder: newFolder("history"), trash: trash)
+            let c = cleaner(result, home.environment, trash: trash, history: history)
+            let report = c.clean(result.items.filter { $0.path!.hasSuffix(".npm/_cacache") }, ledger: result.ledger)
+            let there = place(history.load().records[0].entries[0]), locked = there + "/content/a"
+            t.expect(chflags(locked, UInt32(UF_IMMUTABLE)) == 0, "couldn't lock \(locked)")
+            defer { chflags(locked, 0) }
+            func attempt(_ action: TrashAction) -> CleanRecord {
+                later == "after a restart" ? history.apply(action, to: history.load().records[0])
+                    : CleanRecord(action == .deleteForGood ? c.emptyFromTrash(report) : c.putBack(c.emptyFromTrash(report)))!
+            }
+            let failed = attempt(.deleteForGood)
+            t.expect(failed.inTrash.count == 1 && failed.entries[0].isPartlyDeleted && failed.entries[0].problem != nil, "\(later): \(failed.entries[0])")
+            t.equal(history.load().records[0].entries[0].isPartlyDeleted, true, "\(later): saved")
+            let refused = attempt(.putBack(only: nil))
+            t.expect(refused.inTrash.count == 1 && !refused.entries[0].canBePutBack, "\(later): put back")
+            t.expect(!FileManager.default.fileExists(atPath: refused.entries[0].path!), "\(later): put back an incomplete folder")
+            chflags(locked, 0)
+            t.equal(status(history.apply(.deleteForGood, to: history.load().records[0])), [.deleted], "\(later): deleting the rest")
+        }
+    }
+
+    t.test("the saved list can't be used to delete something outside the Trash") {
+        let c = cleaned(only: [".npm/_cacache"]), thesis = c.home.path + "/Documents/thesis", before = manifest(thesis)
+        // As if the file had been edited to point at a real folder, identity and all.
+        let file = c.history.folder + "/\(c.record.id.uuidString).json"
+        var inode = stat(); lstat(thesis, &inode)
+        var there = stat(); lstat(place(c.record.entries[0]), &there)
+        let edited = try String(contentsOfFile: file, encoding: .utf8)
+            .replacingOccurrences(of: place(c.record.entries[0]).replacingOccurrences(of: "/", with: "\\/"), with: thesis.replacingOccurrences(of: "/", with: "\\/"))
+            .replacingOccurrences(of: "\"inode\":\(there.st_ino)", with: "\"inode\":\(inode.st_ino)")
+        try edited.write(toFile: file, atomically: true, encoding: .utf8)
+        let record = c.history.load().records[0]
+        t.equal(place(record.entries[0]), thesis, "the test didn't edit the file")
+        let after = c.history.apply(.deleteForGood, to: record)
+        t.expect(after.entries[0].problem != nil && after.inTrash.count == 1, "\(after.entries[0].status)")
+        t.equal(manifest(thesis), before, "the folder")
+    }
+
+    t.test("only real Trash folders count as the Trash") {
+        let trash = SystemTrash(), home = NSHomeDirectory(), me = getuid()
+        for path in [home + "/.Trash/node_modules", "/Volumes/Backup/.Trashes/\(me)/old.zip"] { t.expect(trash.holds(path), "\(path) should count") }
+        for path in [home + "/.Trash", home + "/.Trash/", home + "/.Trash/../Documents", home + "/.Trash/a/b", home + "/Documents", "/", "",
+                     "/Volumes/Backup/.Trashes/\(me)", "/Volumes/Backup/.Trashes/\(me + 1)/old.zip", home + "/x/.Trash/a", ".Trash/a"] {
+            t.expect(!trash.holds(path), "\(path) shouldn't count")
+        }
+    }
+
+    t.section("The saved files")
+
+    t.test("a damaged file, or one from a newer version, doesn't hide the others") {
+        let c = cleaned(only: [".npm/_cacache"])
+        let good = c.history.folder + "/\(c.record.id.uuidString).json"
+        try "{ not json".write(toFile: c.history.folder + "/\(UUID().uuidString).json", atomically: true, encoding: .utf8)
+        let newer = UUID()
+        try String(contentsOfFile: good, encoding: .utf8).replacingOccurrences(of: "\"version\":1", with: "\"version\":2")
+            .replacingOccurrences(of: c.record.id.uuidString, with: newer.uuidString)
+            .write(toFile: c.history.folder + "/\(newer.uuidString).json", atomically: true, encoding: .utf8)
+        try "notes".write(toFile: c.history.folder + "/mine.txt", atomically: true, encoding: .utf8)
+        let loaded = c.history.load()
+        t.equal(loaded.records, [c.record]); t.equal(loaded.unreadable, 2, "unreadable")
+        try c.history.clear()
+        t.equal(try FileManager.default.contentsOfDirectory(atPath: c.history.folder), ["mine.txt"], "clearing left")
+        t.expect(FileManager.default.fileExists(atPath: place(c.record.entries[0])), "clearing the list deleted what was in the Trash")
+    }
+
+    t.test("cleans saved by this version can still be read later") {
+        let folder = newFolder("history"), id = "0B0E6A4C-6B0B-4E0B-9C57-0C1D2E3F4A5B"
+        // Don't change this text to make the test pass. It's what's on people's disks.
+        try """
+        {"version":1,"id":"\(id)","date":788918400,"expected":172000000,"entries":[
+        {"id":"/Users/me/.npm/_cacache","name":"npm cache","path":"/Users/me/.npm/_cacache","onDisk":15000000,"frees":15000000,"category":"packages","isPartlyDeleted":false,
+         "status":{"trashed":{"at":"/Users/me/.Trash/_cacache"}},"lasting":{"volume":"11111111-2222-3333-4444-555555555555","inode":1234567}},
+        {"id":"docker-volume:db","name":"db","onDisk":2000000,"frees":2000000,"category":"docker","isPartlyDeleted":false,"status":{"deleted":{}}},
+        {"id":"/Users/me/b","name":"b","path":"/Users/me/b","onDisk":9,"frees":1,"category":"something-new","isPartlyDeleted":true,"status":{"putBack":{}}}]}
+        """.write(toFile: folder + "/\(id).json", atomically: true, encoding: .utf8)
+        let loaded = CleanHistory(folder: folder).load()
+        t.equal(loaded.unreadable, 0, "unreadable")
+        t.equal(loaded.records.first?.entries.map(\.status), [.trashed(at: "/Users/me/.Trash/_cacache"), .deleted, .putBack])
+        t.equal(loaded.records.first?.entries.map(\.category), [.packages, .docker, nil])
+        t.equal(loaded.records.first?.expected, 172_000_000)
+    }
+
+    t.test("Headroom never offers its own history") {
+        let home = newSample(filled: false)
+        home.file("Library/Application Support/local.headroom.app/History/big.json", megabytes: 60)
+        let result = home.scan(), path = home.path + "/Library/Application Support/local.headroom.app"
+        t.equal(result.items.filter { $0.path?.hasPrefix(path) == true && $0.isSelectable }.map(\.path), [], "offered")
+        for item in [forced(path), forced(path + "/History")] {
+            let report = cleaner(result, home.environment, trash: TripwireTrash()).clean([item], ledger: result.ledger)
+            t.expect(report.problems.first.map { if case .skipped = $0.status { true } else { false } } == true, "\(item.name) wasn't refused")
+        }
+    }
+}

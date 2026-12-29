@@ -42,12 +42,14 @@ struct FolderTrash: Trash {
         guard rename(path, target) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         return target
     }
+    func holds(_ path: String) -> Bool { (path as NSString).deletingLastPathComponent == folder }
 }
 
 /// Used wherever a real path is involved: records the request and moves nothing, ever.
 final class TripwireTrash: Trash, @unchecked Sendable {
     private(set) var requests: [String] = []
     func accept(_ path: String) throws -> String { requests.append(path); throw CocoaError(.fileWriteNoPermission) }
+    func holds(_ path: String) -> Bool { false }
 }
 
 /// Every path under a folder with its type, size, contents' checksum and link target.

@@ -7,13 +7,13 @@ import SwiftUI
     var body: some View {
         @Bindable var model = model
         Group {
-            if model.phase == .welcome { WelcomeView() } else {
+            if model.phase == .welcome, model.page != .history { WelcomeView() } else {
                 NavigationSplitView {
                     Sidebar().navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 320)
                 } detail: {
                     VStack(spacing: 0) {
                         detail.frame(maxWidth: .infinity, maxHeight: .infinity)
-                        if model.phase == .ready { SelectionBar() }
+                        if model.phase == .ready, model.page != .history { SelectionBar() }
                     }
                     .toolbar { toolbar }
                 }
@@ -27,13 +27,14 @@ import SwiftUI
     }
 
     @ViewBuilder private var detail: some View {
-        if model.phase == .scanning, model.page != .overview {
+        if model.page == .history { HistoryView() } else if model.phase == .scanning, model.page != .overview {
             if case .category(let category) = model.page { FoundSoFar(category: category) } else { OverviewView() }
         } else {
             switch model.page ?? .overview {
             case .overview: OverviewView()
             case .folders: FoldersView()
             case .unseen: UnseenView()
+            case .history: HistoryView()
             case .category(let category): CategoryView(category: category)
             }
         }
@@ -47,7 +48,7 @@ import SwiftUI
                 Menu {
                     Button("Scan This Mac") { model.startScan() }
                     Button("Scan a Folder…") { model.chooseFolder() }
-                } label: { Label("Scan Again", systemImage: "arrow.clockwise") } primaryAction: {
+                } label: { Label(model.phase == .ready ? "Scan Again" : "Scan This Mac", systemImage: "arrow.clockwise") } primaryAction: {
                     model.startScan(model.result?.scope ?? .wholeMac)
                 }
                 .help("Scan again, or choose what to scan")
@@ -91,9 +92,11 @@ import SwiftUI
 
     private var places: [(page: Page, title: String, symbol: String)] {
         var all: [(page: Page, title: String, symbol: String)] = [(.overview, "Overview", "internaldrive")]
-        guard model.phase == .ready else { return all }
-        all.append((.folders, "Folders", "folder"))
-        if !(model.result?.unseen.isEmpty ?? true) { all.append((.unseen, "Not scanned", "eye.slash")) }
+        if model.phase == .ready {
+            all.append((.folders, "Folders", "folder"))
+            if !(model.result?.unseen.isEmpty ?? true) { all.append((.unseen, "Not scanned", "eye.slash")) }
+        }
+        all.append((.history, "History", "clock.arrow.circlepath"))
         return all
     }
 
@@ -155,7 +158,11 @@ import SwiftUI
             .controlSize(.extraLarge).padding(.top, 24)
             Text("Scanning only reads. Nothing is removed until you've reviewed it, and nothing leaves this Mac.")
                 .font(.callout).foregroundStyle(.secondary).padding(.top, 14)
+            if !model.records.isEmpty, model.earlierInTrash.isEmpty {
+                Button("See Past Cleans") { model.page = .history }.buttonStyle(.link).padding(.top, 10).probe("welcome-history")
+            }
             Spacer()
+            EarlierInTrash().frame(maxWidth: 660).padding(.bottom, model.hasFullDiskAccess ? 28 : 12)
             if !model.hasFullDiskAccess {
                 Note(symbol: "lock", title: "Headroom can see more with Full Disk Access",
                      text: "It works without it, but macOS keeps it out of places such as the Trash and app containers. In System Settings, open Privacy & Security, then Full Disk Access, and turn on Headroom.") {

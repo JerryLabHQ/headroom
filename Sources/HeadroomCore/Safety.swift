@@ -64,6 +64,7 @@ public struct SafetyPolicy: Sendable {
         "Library/Containers/com.apple.mail", "Library/Containers/com.apple.Notes", "Library/Containers/com.apple.Photos",
         "Library/Containers/com.apple.Safari", "Library/Biome", "Library/Metadata", "Library/Sharing",
         "Library/Application Support/MobileSync", "Library/Application Support/CloudDocs",
+        "Library/Application Support/local.headroom.app",  // the history of past cleans
         ".ssh", ".gnupg", ".aws", ".kube", ".azure", ".config/gcloud", ".password-store", ".Trash",
         ".gitconfig", ".zshrc", ".zprofile", ".zshenv", ".bash_profile", ".bashrc", ".profile", ".netrc", ".npmrc",
     ]

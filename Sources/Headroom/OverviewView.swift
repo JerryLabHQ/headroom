@@ -9,6 +9,7 @@ import SwiftUI
             VStack(alignment: .leading, spacing: 26) {
                 if model.phase == .scanning { ScanningHeader() } else if let result = model.result { DiskSummary(result: result) }
                 if let report = model.report, !report.inTrash.isEmpty { TrashReminder(report: report) }
+                EarlierInTrash()
                 if let folder = model.newlyAllowed {
                     Note(symbol: "lock.open", title: "Headroom can now look in \(folder)", text: "You allowed it after the last scan had finished.") {
                         Button("Scan Again") { model.startScan() }
@@ -69,11 +70,11 @@ import SwiftUI
     init(result: ScanResult) { self.result = result }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("\(Format.bytes(model.report?.freeAfter ?? result.volume.free)) free of \(Format.bytes(result.volume.total)) on \(result.volume.name)")
+            Text("\(Format.bytes(model.freeNow ?? result.volume.free)) free of \(Format.bytes(result.volume.total)) on \(result.volume.name)")
                 .font(.title2).fontWeight(.semibold)
             if !result.areas.isEmpty {
                 DiskBar(areas: result.areas, volume: result.volume)
-                if let report = model.report, report.freed > 0 {
+                if let free = model.freeNow, free > result.volume.free {
                     Text("The breakdown is from before your last clean. Scan again to update it.").font(.callout).foregroundStyle(.secondary)
                 }
             }
@@ -210,6 +211,21 @@ struct RowButton: ButtonStyle {
         let title = Format.count(count, "item") + " from your last clean " + (count == 1 ? "is" : "are") + " in the Trash"
         Note(symbol: "trash", title: title, text: "\(count == 1 ? "It still takes" : "They still take") up \(about(model.waitingInTrash)) until the Trash is emptied.") {
             Button("Show Result") { model.isReviewing = true }.probe("show-result")
+        }
+    }
+}
+
+/// Things from cleans before this session's last one that are still taking up space.
+@MainActor struct EarlierInTrash: View {
+    private let model = AppModel.shared
+    var body: some View {
+        let cleans = model.earlierInTrash, count = cleans.reduce(0) { $0 + $1.inTrash.count }
+        if count > 0 {
+            let title = Format.count(count, "item") + " from " + (cleans.count == 1 ? "an earlier clean" : "earlier cleans") + (count == 1 ? " is" : " are") + " in the Trash"
+            let space = cleans.reduce(0) { $0 + $1.space($1.inTrash) }
+            Note(symbol: "trash", title: title, text: "\(count == 1 ? "It still takes" : "They still take") up \(about(space)) until the Trash is emptied.") {
+                Button("Show History") { model.page = .history }.probe("show-history")
+            }
         }
     }
 }

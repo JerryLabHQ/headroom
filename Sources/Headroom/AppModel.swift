@@ -4,7 +4,7 @@ import Observation
 import SwiftUI
 
 enum Page: Hashable {
-    case overview, folders, unseen
+    case overview, folders, unseen, history
     case category(HeadroomCore.Category)
 }
 
@@ -35,7 +35,15 @@ final class AppModel {
     var isReviewing = false
     private(set) var stage = ReviewStage.reviewing
     private(set) var report: CleanReport?
-    private(set) var isWorkingInTrash = false
+    /// Past cleans, newest first, including this session's.
+    private(set) var records: [CleanRecord] = []
+    /// Saved cleans that are damaged, or were written by a newer version.
+    private(set) var unreadableRecords = 0
+    /// The clean whose things are being put back or deleted at the moment.
+    private(set) var workingOn: CleanRecord.ID?
+    var isWorkingInTrash: Bool { workingOn != nil }
+    /// Free space measured after the last change made here. Nil until something changes.
+    private(set) var freeNow: Int64?
     private(set) var hasFullDiskAccess = FullDiskAccess.isGranted
     /// A folder macOS granted access to after the scan had finished without it.
     private(set) var newlyAllowed: String?
@@ -46,6 +54,8 @@ final class AppModel {
     private var environment: ScanEnvironment?
     private var itemsByID: [CleanItem.ID: CleanItem] = [:]
     private var adding: Task<Void, Never>?
+    private var trashWork: Task<Void, Never>?
+    private let history = CleanHistory(folder: AppModel.historyFolder)
     /// Set when checking the interface against real files, so that nothing can be cleaned.
     var isReadOnly = false
     var adjustEnvironment: (inout ScanEnvironment) -> Void = { _ in }
@@ -58,7 +68,7 @@ final class AppModel {
         scan?.stop()
         phase = .scanning
         progress = ScanProgress()
-        result = nil; report = nil; newlyAllowed = nil
+        result = nil; report = nil; newlyAllowed = nil; freeNow = nil
         selection = []; itemsByCategory = [:]; listed = [:]; itemsByID = [:]; highlighted = nil
         page = .overview
         hasFullDiskAccess = FullDiskAccess.isGranted
@@ -145,9 +155,11 @@ final class AppModel {
 
     private var cleaner: Cleaner? {
         guard let result, let environment else { return nil }
-        let root: String = if case .folder(let path) = result.scope { path } else { environment.home }
-        return Cleaner(policy: result.policy, environment: environment, volumePath: root,
+        return Cleaner(policy: result.policy, environment: environment, volumePath: root, history: history,
                        runningApps: { AppIndex.running() })
+    }
+    private var root: String {
+        if case .folder(let path) = result?.scope { path } else { environment?.home ?? NSHomeDirectory() }
     }
 
     /// Only called from the button in the review sheet.
@@ -164,6 +176,8 @@ final class AppModel {
                 }
             }.value
             self.report = report
+            freeNow = report.freeAfter
+            if let record = CleanRecord(report) { records.insert(record, at: 0) }
             stage = .finished
             forget(report.outcomes.filter { $0.isInTrash || $0.status == .deleted }.map(\.item))
             // Something that turned out not to be safe shouldn't stay ticked for the next clean.
@@ -198,8 +212,45 @@ final class AppModel {
         return result.ledger.frees(report.inTrash.map(\.item))
     }
 
-    func deleteForGood() { workInTrash { $0.emptyFromTrash($1) } }
-    func putBack() { workInTrash { $0.putBack($1) } }
+    // MARK: The Trash and past cleans
+
+    func deleteForGood(_ id: CleanRecord.ID) { workInTrash(.deleteForGood, on: [id]) }
+    func putBack(_ id: CleanRecord.ID, only entry: CleanRecord.Entry.ID? = nil) { workInTrash(.putBack(only: entry), on: [id]) }
+
+    /// Cleans other than this session's last one that still have things in the Trash.
+    var earlierInTrash: [CleanRecord] { records.filter { $0.id != report?.id && !$0.inTrash.isEmpty } }
+
+    func loadHistory() {
+        Task {
+            let history = history
+            let (saved, unreadable) = await Task.detached { history.load() }.value
+            let known = Set(records.map(\.id))
+            records = (records + saved.filter { !known.contains($0.id) }).sorted { $0.date > $1.date }
+            unreadableRecords = unreadable
+            checkTrash()
+        }
+    }
+
+    /// Forgets the list of cleans. Whatever they left in the Trash stays there.
+    func clearHistory() {
+        let history = history, previous = trashWork
+        trashWork = Task {
+            await previous?.value
+            do { try await Task.detached { try history.clear() }.value; records = []; unreadableRecords = 0 } catch { loadHistory() }
+        }
+    }
+
+    private func checkTrash() {
+        let waiting = Set(records.filter { !$0.inTrash.isEmpty }.map(\.id))
+        if !waiting.isEmpty { workInTrash(.look, on: waiting) }
+    }
+
+    private static var historyFolder: String {
+        #if DRIVER
+        if let folder = ProcessInfo.processInfo.environment["HEADROOM_HISTORY"] { return folder }
+        #endif
+        return CleanHistory.standardFolder(Bundle.main.bundleIdentifier ?? "local.headroom.app")
+    }
 
     /// Puts restored items back in the lists, whether they were restored here or from Finder.
     private func relistRestored() {
@@ -213,12 +264,33 @@ final class AppModel {
         addUpLists()
     }
 
-    private func workInTrash(_ action: @escaping @Sendable (Cleaner, CleanReport) -> CleanReport) {
-        guard let cleaner, let report, !isWorkingInTrash else { return }
-        isWorkingInTrash = true
-        Task {
-            self.report = await Task.detached(priority: .userInitiated) { action(cleaner, report) }.value
-            isWorkingInTrash = false
+    /// One thing at a time, in the order asked for.
+    private func workInTrash(_ action: TrashAction, on ids: Set<CleanRecord.ID>) {
+        let previous = trashWork
+        if action != .look { workingOn = ids.first }
+        trashWork = Task {
+            await previous?.value
+            let report = report.flatMap { ids.contains($0.id) ? $0 : nil }, cleaner = cleaner, history = history
+            // This session's last clean goes through its report, which knows more than what's saved.
+            let saved = records.filter { ids.contains($0.id) && (cleaner == nil || $0.id != report?.id) }, root = root
+            let (newReport, changed, free) = await Task.detached(priority: .userInitiated) {
+                let newReport = report.flatMap { report in cleaner.map { cleaner in
+                    switch action {
+                    case .look: cleaner.refresh(report)
+                    case .putBack(let only): cleaner.putBack(report, only: only)
+                    case .deleteForGood: cleaner.emptyFromTrash(report)
+                    }
+                } }
+                let changed = saved.map { history.apply(action, to: $0) }
+                return (newReport, changed, action == .deleteForGood ? FreeSpace.settled(root) : FreeSpace.now(root))
+            }.value
+            // A new scan may have started in the meantime, and it begins without a report.
+            if let newReport, self.report?.id == newReport.id { self.report = newReport }
+            for record in changed + [newReport.flatMap(CleanRecord.init)].compactMap({ $0 }) {
+                if let i = records.firstIndex(where: { $0.id == record.id }), records[i] != record { records[i] = record }
+            }
+            if result != nil { freeNow = free }
+            if action != .look { workingOn = nil }
             relistRestored()
         }
     }
@@ -228,7 +300,7 @@ final class AppModel {
     /// Things can change while another app is in front: access granted, or the Trash emptied in Finder.
     func becameActive() {
         hasFullDiskAccess = FullDiskAccess.isGranted
-        if report?.inTrash.isEmpty == false { workInTrash { $0.refresh($1) } }
+        checkTrash()
     }
 
     // MARK: Opening other apps

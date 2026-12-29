@@ -172,7 +172,8 @@ public struct CleanItem: Identifiable, Hashable, Sendable {
         return inUseBy == nil
     }
     /// Some of the item's storage is shared with files outside it.
-    public var sharesStorage: Bool { onDisk - frees > max(1_000_000, onDisk / 100) }
+    public var sharesStorage: Bool { Self.sharesStorage(onDisk: onDisk, frees: frees) }
+    public static func sharesStorage(onDisk: Int64, frees: Int64) -> Bool { onDisk - frees > max(1_000_000, onDisk / 100) }
 
     public init(id: String, category: Category, name: String, path: String?, what: String, owner: Owner,
                 lastUsed: LastUsed, consequence: Consequence, consequenceDetail: String,

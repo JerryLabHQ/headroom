@@ -11,6 +11,7 @@ struct HeadroomApp: App {
             RootView()
                 .frame(minWidth: 940, minHeight: 560)
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.becameActive() }
+                .task { model.loadHistory() }
                 #if DRIVER
                 .task { await Driver.shared.run(model) }
                 #endif
@@ -28,6 +29,7 @@ struct HeadroomApp: App {
             CommandGroup(after: .sidebar) {
                 Button("Overview") { model.page = .overview }.keyboardShortcut("1")
                 Button("Folders") { model.page = .folders }.keyboardShortcut("2").disabled(model.phase != .ready)
+                Button("History") { model.page = .history }.keyboardShortcut("3")
                 Button(model.showsInspector ? "Hide Details" : "Show Details") { model.showsInspector.toggle() }
                     .keyboardShortcut("i", modifiers: [.command, .option])
                 Divider()

@@ -106,9 +106,22 @@ import SwiftUI
     }
 }
 
+/// What something frees, and how much of it is shared with copies elsewhere.
+struct SharedSize: View {
+    let onDisk: Int64, frees: Int64
+    var body: some View {
+        let isShared = CleanItem.sharesStorage(onDisk: onDisk, frees: frees), shared = Format.bytes(onDisk - frees)
+        VStack(alignment: .trailing, spacing: 1) {
+            Text(Format.bytes(frees))
+            if isShared { Text("\(shared) shared").font(.caption).foregroundStyle(.secondary) }
+        }
+        .monospacedDigit().lineLimit(1)
+        .help(isShared ? "It takes up \(Format.bytes(onDisk)), but \(shared) of that is shared with copies elsewhere. That part comes back when the last copy goes." : "")
+    }
+}
+
 struct FreesLabel: View {
     let item: CleanItem
-    private var shared: String { Format.bytes(item.onDisk - item.frees) }
     var body: some View {
         if case .notOffered = item.removal {
             VStack(alignment: .trailing, spacing: 1) {
@@ -116,15 +129,7 @@ struct FreesLabel: View {
                 Text("size only").font(.caption).foregroundStyle(.tertiary)
             }
             .monospacedDigit().lineLimit(1).help("This is how much it takes up. Headroom won't delete it.")
-        } else { offered }
-    }
-    private var offered: some View {
-        VStack(alignment: .trailing, spacing: 1) {
-            Text(Format.bytes(item.frees))
-            if item.sharesStorage { Text("\(shared) shared").font(.caption).foregroundStyle(.secondary) }
-        }
-        .monospacedDigit().lineLimit(1)
-        .help(item.sharesStorage ? "It takes up \(Format.bytes(item.onDisk)), but \(shared) of that is shared with copies elsewhere. That part comes back when the last copy goes." : "")
+        } else { SharedSize(onDisk: item.onDisk, frees: item.frees) }
     }
 }
 

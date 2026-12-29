@@ -13,7 +13,7 @@ if arguments.first == "--make-sample", arguments.count >= 2 {
 
 // Each group has its own folder, so test.sh runs them side by side.
 let groups: [(name: String, run: () -> Void)] = [
-    ("deletion", deletionTests), ("protection", protectionTests), ("scan", scanTests), ("tools", toolTests), ("volume", volumeTests), ("review", reviewTests),
+    ("deletion", deletionTests), ("protection", protectionTests), ("scan", scanTests), ("tools", toolTests), ("volume", volumeTests), ("review", reviewTests), ("history", historyTests),
 ]
 if arguments.first == "--groups" { print(groups.map(\.name).joined(separator: "\n")); exit(0) }
 let group = arguments.first == "--group" && arguments.count > 1 ? arguments[1] : nil
@@ -40,8 +40,8 @@ func newFolder(_ name: String) -> String {
 func newSample(filled: Bool = true) -> SampleHome {
     let s = try! SampleHome(at: newFolder("home")); if filled { s.fill() }; return s
 }
-func cleaner(_ result: ScanResult, _ environment: ScanEnvironment, trash: any Trash, running: Set<String> = []) -> Cleaner {
-    Cleaner(policy: result.policy, environment: environment, trash: trash, volumePath: workspace, runningApps: { running })
+func cleaner(_ result: ScanResult, _ environment: ScanEnvironment, trash: any Trash, history: CleanHistory? = nil, running: Set<String> = []) -> Cleaner {
+    Cleaner(policy: result.policy, environment: environment, trash: trash, volumePath: workspace, history: history, runningApps: { running })
 }
 /// An item as it would be if something had gone wrong and a dangerous path had been selected.
 func forced(_ path: String, identity: FileIdentity? = nil) -> CleanItem {

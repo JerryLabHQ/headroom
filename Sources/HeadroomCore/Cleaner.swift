@@ -5,6 +5,8 @@ import Foundation
 public protocol Trash: Sendable {
     /// Moves the item and returns where it ended up.
     func accept(_ path: String) throws -> String
+    /// Whether `path` is something in this Trash. Nothing else is ever deleted.
+    func holds(_ path: String) -> Bool
 }
 
 public struct SystemTrash: Trash {
@@ -15,10 +17,17 @@ public struct SystemTrash: Trash {
         guard let moved = result?.path else { throw CocoaError(.fileWriteUnknown) }
         return moved
     }
+    /// Your home folder's Trash, or your own Trash on another disk.
+    public func holds(_ path: String) -> Bool {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard path.hasPrefix("/"), parts.count > 3, !parts.dropFirst().contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return false }
+        return (path as NSString).deletingLastPathComponent == NSHomeDirectory() + "/.Trash"
+            || parts.suffix(3).dropLast() == [".Trashes", "\(getuid())"]
+    }
 }
 
-public struct CleanOutcome: Identifiable, Sendable {
-    public enum Status: Sendable, Equatable {
+public struct CleanOutcome: Identifiable, Sendable, Removed {
+    public enum Status: Sendable, Equatable, Codable {
         case trashed(at: String)
         case deleted
         case putBack
@@ -28,12 +37,22 @@ public struct CleanOutcome: Identifiable, Sendable {
     public var item: CleanItem
     public var status: Status
     var identity: FileIdentity?
+    var lasting: LastingIdentity?
+    /// Why the last attempt to put it back or delete it didn't work. It's still in the Trash.
+    public var problem: String?
+    var isPartlyDeleted = false
     public var id: String { item.id }
+    var original: String? { item.path }
+    func recognises(_ path: String) -> Bool? {
+        guard let now = FileIdentity.current(path) else { return FileIdentity.isGone(path) ? false : nil }
+        return now.identity == identity
+    }
 
     public var isInTrash: Bool { if case .trashed = status { true } else { false } }
 }
 
-public struct CleanReport: Sendable {
+public struct CleanReport: Identifiable, Sendable {
+    public var id = UUID()
     public var outcomes: [CleanOutcome]
     public var freeBefore: Int64
     public var freeAfter: Int64
@@ -41,6 +60,8 @@ public struct CleanReport: Sendable {
     public var expected: Int64
     public var volumePath: String
     public var date = Date()
+    /// Why this clean isn't in the history, if it couldn't be saved.
+    public var historyProblem: String?
 
     /// How much more free space there is than before the clean. Other programs also use the disk,
     /// so this can be off by whatever they wrote or deleted in the meantime.
@@ -48,7 +69,7 @@ public struct CleanReport: Sendable {
     public var inTrash: [CleanOutcome] { outcomes.filter(\.isInTrash) }
     public var deleted: [CleanOutcome] { outcomes.filter { $0.status == .deleted } }
     public var problems: [CleanOutcome] {
-        outcomes.filter { switch $0.status { case .skipped, .failed: true; default: false } }
+        outcomes.filter { switch $0.status { case .skipped, .failed: true; default: $0.problem != nil } }
     }
 }
 
@@ -60,30 +81,45 @@ public struct Cleaner: Sendable {
     let openFiles: @Sendable () -> OpenFiles
     let runningApps: @Sendable () -> Set<String>
     let volumePath: String
+    let history: CleanHistory?
 
     public init(policy: SafetyPolicy, environment: ScanEnvironment, trash: any Trash = SystemTrash(),
-                volumePath: String, runningApps: @escaping @Sendable () -> Set<String>) {
+                volumePath: String, history: CleanHistory? = nil, runningApps: @escaping @Sendable () -> Set<String>) {
         self.policy = policy
         self.trash = trash
         tools = ToolRunner(docker: environment.docker, simulators: environment.simulators)
         openFiles = environment.openFiles
         self.runningApps = runningApps
         self.volumePath = volumePath
+        self.history = history
     }
 
     public func clean(_ items: [CleanItem], ledger: ShareLedger, progress: (CleanOutcome) -> Void = { _ in }) -> CleanReport {
         let before = FreeSpace.now(volumePath)
         let open = openFiles(), running = runningApps()
         let distinct = ShareLedger.withoutNested(items)
-        var outcomes: [CleanOutcome] = []
+        var report = CleanReport(outcomes: [], freeBefore: before, freeAfter: before, expected: 0, volumePath: volumePath)
+        var lastSave = ContinuousClock.now, saveTook = Duration.zero
         for item in distinct {
             let outcome = clean(item, open: open, running: running)
-            outcomes.append(outcome)
+            report.outcomes.append(outcome)
+            if outcome.isInTrash || outcome.status == .deleted {
+                report.expected += item.frees
+                // Save along the way, so a clean that's cut short is still in the history. Each save writes the whole
+                // list, so with thousands of items wait a little between them.
+                if lastSave.duration(to: .now) >= saveTook * 5 {
+                    let start = ContinuousClock.now
+                    save(report)
+                    lastSave = .now; saveTook = start.duration(to: lastSave)
+                }
+            }
             progress(outcome)
         }
-        let done = outcomes.filter { $0.isInTrash || $0.status == .deleted }.map(\.item)
-        let after = done.contains { $0.removal.isPermanent } ? FreeSpace.settled(volumePath) : FreeSpace.now(volumePath)
-        return CleanReport(outcomes: outcomes, freeBefore: before, freeAfter: after, expected: ledger.frees(done), volumePath: volumePath)
+        let done = report.outcomes.filter { $0.isInTrash || $0.status == .deleted }.map(\.item)
+        report.freeAfter = done.contains { $0.removal.isPermanent } ? FreeSpace.settled(volumePath) : FreeSpace.now(volumePath)
+        report.expected = ledger.frees(done)
+        report.historyProblem = save(report)
+        return report
     }
 
     private func clean(_ item: CleanItem, open: OpenFiles, running: Set<String>) -> CleanOutcome {
@@ -105,7 +141,7 @@ public struct Cleaner: Sendable {
             if let modified = item.modified, modified != FileIdentity.modified(path) { return result(.skipped("It has changed since the scan.")) }
             do {
                 let moved = try trash.accept(path)
-                return CleanOutcome(item: item, status: .trashed(at: moved), identity: identity)
+                return CleanOutcome(item: item, status: .trashed(at: moved), identity: identity, lasting: LastingIdentity(moved))
             } catch {
                 return result(.failed(error.localizedDescription))
             }
@@ -116,74 +152,36 @@ public struct Cleaner: Sendable {
 
     /// Deletes, for good, exactly the items this report put in the Trash. Everything else in the Trash is left alone.
     public func emptyFromTrash(_ report: CleanReport) -> CleanReport {
-        var report = report
-        for i in report.outcomes.indices {
-            guard case .trashed(let path) = report.outcomes[i].status else { continue }
-            if FileIdentity.isGone(path) { report.outcomes[i].status = Self.afterLeavingTrash(report.outcomes[i]); continue }
-            guard FileIdentity.current(path)?.identity == report.outcomes[i].identity else {
-                report.outcomes[i].status = .failed("Something else is in its place in the Trash.")
-                continue
-            }
-            do {
-                do { try FileManager.default.removeItem(atPath: path) } catch {
-                    // Some tools, Go among them, make their folders read-only.
-                    Self.makeWritable(path)
-                    try FileManager.default.removeItem(atPath: path)
-                }
-                report.outcomes[i].status = .deleted
-            } catch { report.outcomes[i].status = .failed("It's still in the Trash. \(error.localizedDescription)") }
-        }
+        var report = apply(.deleteForGood, to: report)
         report.freeAfter = FreeSpace.settled(report.volumePath)
         return report
     }
 
-    /// What became of something that isn't in the Trash any more: put back from Finder, or deleted.
-    private static func afterLeavingTrash(_ outcome: CleanOutcome) -> CleanOutcome.Status {
-        guard let original = outcome.item.path, let identity = outcome.identity else { return .deleted }
-        return FileIdentity.current(original)?.identity == identity ? .putBack : .deleted
-    }
-
     /// Looks again at a finished clean, in case things were put back or the Trash was emptied from Finder since.
-    public func refresh(_ report: CleanReport) -> CleanReport {
+    public func refresh(_ report: CleanReport) -> CleanReport { apply(.look, to: report) }
+
+    /// Moves what this report trashed back to where it was: everything, or only one item.
+    public func putBack(_ report: CleanReport, only id: String? = nil) -> CleanReport { apply(.putBack(only: id), to: report) }
+
+    private func apply(_ action: TrashAction, to report: CleanReport) -> CleanReport {
+        let original = report
         var report = report
         for i in report.outcomes.indices {
-            if case .trashed(let path) = report.outcomes[i].status, FileIdentity.isGone(path) {
-                report.outcomes[i].status = Self.afterLeavingTrash(report.outcomes[i])
+            let before = report
+            report.outcomes[i].apply(action, trash: trash) { outcome in
+                var now = before
+                now.outcomes[i] = outcome
+                save(now)
             }
         }
         report.freeAfter = FreeSpace.now(report.volumePath)
+        if original.historyProblem != nil || CleanRecord(report) != CleanRecord(original) { report.historyProblem = save(report) }
         return report
     }
 
-    /// Moves everything this report trashed back to where it was.
-    public func putBack(_ report: CleanReport) -> CleanReport {
-        var report = report
-        for i in report.outcomes.indices {
-            guard case .trashed(let path) = report.outcomes[i].status, let original = report.outcomes[i].item.path else { continue }
-            guard let now = FileIdentity.current(path), now.identity == report.outcomes[i].identity else {
-                report.outcomes[i].status = .failed("It's no longer in the Trash.")
-                continue
-            }
-            guard FileIdentity.isGone(original) else {
-                report.outcomes[i].status = .failed("There's already something at its old location. It's still in the Trash.")
-                continue
-            }
-            let place = original as NSString
-            switch cd_move_back(path, place.deletingLastPathComponent, place.lastPathComponent) {
-            case 0: report.outcomes[i].status = .putBack
-            case ENOENT: report.outcomes[i].status = .failed("The folder it came from is gone. It's still in the Trash.")
-            case ELOOP: report.outcomes[i].status = .failed("The folder it came from now points somewhere else. It's still in the Trash.")
-            case let error: report.outcomes[i].status = .failed("It's still in the Trash. \(String(cString: strerror(error))).")
-            }
-        }
-        report.freeAfter = FreeSpace.now(report.volumePath)
-        return report
-    }
-
-    /// Adds write permission to folders inside `path`, without following links out of it.
-    private static func makeWritable(_ path: String) {
-        guard let now = FileIdentity.current(path), now.mode & S_IFMT == S_IFDIR else { return }
-        chmod(path, now.mode | S_IRWXU)
-        for name in (try? FileManager.default.contentsOfDirectory(atPath: path)) ?? [] { makeWritable(path + "/" + name) }
+    /// Returns why it couldn't be saved, if it couldn't.
+    @discardableResult private func save(_ report: CleanReport) -> String? {
+        guard let history, let record = CleanRecord(report) else { return nil }
+        do { try history.save(record); return nil } catch { return error.localizedDescription }
     }
 }

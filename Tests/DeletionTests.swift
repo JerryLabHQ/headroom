@@ -93,7 +93,7 @@ func deletionTests() {
         let report = c.clean([item], ledger: result.ledger)
         home.file(".npm/_cacache/new.txt", text: "new")
         let restored = c.putBack(report)
-        if case .failed = restored.outcomes[0].status {} else { t.expect(false, "should have refused") }
+        t.expect(restored.outcomes[0].problem != nil && restored.inTrash.count == 1, "should have refused and stayed in the Trash")
         t.expect(FileManager.default.fileExists(atPath: item.path! + "/new.txt"), "the new folder was overwritten")
     }
 
@@ -105,7 +105,7 @@ func deletionTests() {
         try FileManager.default.moveItem(atPath: home.path + "/.npm", toPath: home.path + "/.npm-old")
         try FileManager.default.createSymbolicLink(atPath: home.path + "/.npm", withDestinationPath: elsewhere)
         let restored = c.putBack(report)
-        if case .failed = restored.outcomes[0].status {} else { t.expect(false, "should have refused, got \(restored.outcomes[0].status)") }
+        t.expect(restored.outcomes[0].problem != nil && restored.inTrash.count == 1, "should have refused, got \(restored.outcomes[0].status)")
         t.equal(try FileManager.default.contentsOfDirectory(atPath: elsewhere), [], "moved through the link")
     }
 

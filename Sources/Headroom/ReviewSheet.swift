@@ -132,10 +132,13 @@ import SwiftUI
                 HStack(spacing: 10) {
                     Button("Delete for Good…") { confirmsDeletion = true }.probe("delete-for-good")
                     Button("Open Trash") { model.openTrash() }
-                    Button(waiting == 1 ? "Put It Back" : "Put All Back") { model.putBack() }.probe("put-back").help("Move everything from this clean back to where it was")
+                    Button(waiting == 1 ? "Put It Back" : "Put All Back") { model.putBack(report.id) }.probe("put-back").help("Move everything from this clean back to where it was")
                     if model.isWorkingInTrash { ProgressView().controlSize(.small) }
                 }
                 .controlSize(.large).disabled(model.isWorkingInTrash)
+            }
+            if let problem = report.historyProblem {
+                Label("This clean couldn't be saved to History. \(problem)", systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
             }
             if !report.problems.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
@@ -157,7 +160,7 @@ import SwiftUI
         }
         .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .confirmationDialog("Delete \(Format.count(waiting, "item")) for good?", isPresented: $confirmsDeletion) {
-            Button("Delete for Good", role: .destructive) { model.deleteForGood() }
+            Button("Delete for Good", role: .destructive) { model.deleteForGood(report.id) }
         } message: { Text("You can't undo this. Anything else in your Trash is left alone.") }
         Divider()
         HStack {
@@ -177,7 +180,7 @@ import SwiftUI
     private var explanation: String {
         if waiting > 0 {
             let deleted = report.deleted.isEmpty ? "" : " \(Format.count(report.deleted.count, "item")) \(report.deleted.count == 1 ? "was" : "were") deleted permanently."
-            return "\(waiting == 1 ? "It still takes" : "They still take") up space until the Trash is emptied.\(deleted)"
+            return "\(waiting == 1 ? "It still takes" : "They still take") up space until the Trash is emptied. Until then you can put \(waiting == 1 ? "it" : "them") back, here or later from History.\(deleted)"
         }
         if restored > 0 {
             let back = restored == 1 ? "It's back where it was." : "They're back where they were."
@@ -209,6 +212,6 @@ import SwiftUI
         }
     }
     private func reason(_ outcome: CleanOutcome) -> String {
-        switch outcome.status { case .skipped(let why), .failed(let why): why; default: "" }
+        switch outcome.status { case .skipped(let why), .failed(let why): why; default: outcome.problem ?? "" }
     }
 }
